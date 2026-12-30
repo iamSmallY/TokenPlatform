@@ -3,6 +3,7 @@
 
 # Local runtime data
 /data/
+/logs/
 
 # Python bytecode and caches
 __pycache__/
