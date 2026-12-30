@@ -7,7 +7,18 @@ authors = [
     { name = "SmallY", email = "git@smallyy.cn" }
 ]
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "alembic>=1.20.1",
+    "cachetools>=8.0.5",
+    "fastapi>=0.170.5",
+    "genai-prices>=0.4.2",
+    "httpx[http2]>=0.29.0",
+    "platformdirs>=4.16.0",
+    "pydantic-settings>=2.16.4",
+    "sqlalchemy>=2.1.10",
+    "uvicorn>=0.58.0",
+    "websockets>=17.4",
+]
 
 [project.scripts]
 tokenplatform = "tokenplatform:main"
@@ -15,3 +26,130 @@ tokenplatform = "tokenplatform:main"
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "anthropic>=2.25.0",
+    "anyio>=4.17.0",
+    "bandit>=1.9.4",
+    "coverage>=7.18.1",
+    "diff-cover>=12.1.1",
+    "httpx2>=2.18.4",
+    "hypothesis>=6.179.0",
+    "mypy>=2.5.0",
+    "openai>=3.76.1",
+    "pip-audit>=2.10.1",
+    "pre-commit>=4.7.0",
+    "pydantic>=2.14.4",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "pytest-mock>=3.17.0",
+    "pytest-timeout>=2.4.0",
+    "pytest-xdist>=3.9.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.8",
+    "starlette>=1.11.2",
+    "time-machine>=3.6.0",
+]
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 120
+target-version = "py315"
+
+[tool.ruff.lint]
+select = [
+    "E", "F", "W", "I", "UP", "B", "A", "ANN", "T20", "S",
+    "ASYNC", "PT", "N", "SLF", "DTZ", "SIM", "PIE", "RET", "PERF", "RUF",
+    "C901", "PLR0911", "PLR0912", "PLR0913", "PLR0915",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 8
+max-branches = 15
+max-returns = 6
+max-statements = 50
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "SLF001"]
+
+[tool.ruff.format]
+line-ending = "lf"
+quote-style = "double"
+indent-style = "space"
+docstring-code-format = true
+
+[tool.mypy]
+python_version = "3.15"
+mypy_path = "src"
+files = ["src", "tests"]
+exclude_gitignore = true
+plugins = ["pydantic.mypy"]
+strict = true
+warn_unreachable = true
+show_error_codes = true
+show_column_numbers = true
+pretty = true
+enable_error_code = [
+    "explicit-override",
+    "ignore-without-code",
+    "possibly-undefined",
+    "truthy-bool",
+    "unused-awaitable",
+    "redundant-self",
+    "unimported-reveal",
+    "mutable-override",
+]
+
+[tool.pydantic-mypy]
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.bandit]
+exclude_dirs = ["tests"]
+
+[tool.pytest.ini_options]
+minversion = "9.2"
+testpaths = ["tests"]
+addopts = [
+    "-q",
+    "-ra",
+    "-n",
+    "auto",
+    "--maxprocesses=8",
+    "--strict-config",
+    "--strict-markers",
+    "--import-mode=importlib",
+    "--cov",
+    "--cov-report=term-missing",
+    "--cov-report=xml:coverage.xml",
+]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+timeout = 60
+markers = [
+    "unit: isolated unit tests",
+    "slow: long-running tests",
+    "integration: integration with local services or storage",
+    "network: requires live external data sources",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src/tokenplatform"]
+relative_files = true
+
+[tool.coverage.report]
+fail_under = 90
+precision = 2
+show_missing = true
+skip_empty = true
+
+[tool.diff_cover]
+compare_branch = "HEAD"
+fail_under = 95
+include = ["src/tokenplatform/**/*.py"]
