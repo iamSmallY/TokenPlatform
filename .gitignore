@@ -1,6 +1,9 @@
 # Project agent skills
 /.agents/
 
+# Local runtime data
+/data/
+
 # Python bytecode and caches
 __pycache__/
 *.py[cod]

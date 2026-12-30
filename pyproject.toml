@@ -55,6 +55,7 @@ dev = [
 
 [tool.ruff]
 src = ["src", "tests"]
+extend-exclude = ["migrations"]
 line-length = 120
 target-version = "py315"
 
@@ -87,6 +88,7 @@ docstring-code-format = true
 python_version = "3.15"
 mypy_path = "src"
 files = ["src", "tests"]
+exclude = ["^migrations/"]
 exclude_gitignore = true
 plugins = ["pydantic.mypy"]
 strict = true
@@ -110,7 +112,7 @@ init_typed = true
 warn_required_dynamic_aliases = true
 
 [tool.bandit]
-exclude_dirs = ["tests"]
+exclude_dirs = ["tests", "migrations"]
 
 [tool.pytest.ini_options]
 minversion = "9.2"
@@ -120,6 +122,7 @@ addopts = [
     "-ra",
     "-n",
     "auto",
+    "--ignore=migrations",
     "--maxprocesses=8",
     "--strict-config",
     "--strict-markers",
@@ -141,6 +144,7 @@ markers = [
 [tool.coverage.run]
 branch = true
 source = ["src/tokenplatform"]
+omit = ["migrations/*"]
 relative_files = true
 
 [tool.coverage.report]
@@ -153,3 +157,8 @@ skip_empty = true
 compare_branch = "HEAD"
 fail_under = 95
 include = ["src/tokenplatform/**/*.py"]
+
+[tool.alembic]
+script_location = "%(here)s/migrations"
+prepend_sys_path = ["."]
+output_encoding = "utf-8"

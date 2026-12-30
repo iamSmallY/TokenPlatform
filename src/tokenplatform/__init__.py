@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from tokenplatform!")
+from __future__ import annotations
