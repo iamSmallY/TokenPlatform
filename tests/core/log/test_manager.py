@@ -8,7 +8,7 @@ import pytest
 from loguru import logger
 from platformdirs import user_log_dir
 
-from tokenplatform.core.log import LogManager
+from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.context import TraceContext
 from tokenplatform.core.log.manager import LogPathResolver
 
@@ -32,14 +32,14 @@ class TestLogPathResolver:
 
     def test_development_custom_project_root(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = LogPathResolver(project_root=tmp_path)
+        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
         assert resolver.is_packaged is False
         assert resolver.log_dir == tmp_path / "logs"
         assert resolver.log_path == tmp_path / "logs" / "tokenplatform.log"
 
     def test_development_custom_filename(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = LogPathResolver(project_root=tmp_path, filename="worker.log")
+        resolver = LogPathResolver(LogConfig(project_root=tmp_path, filename="worker.log"))
         assert resolver.log_dir == tmp_path / "logs"
         assert resolver.log_path == tmp_path / "logs" / "worker.log"
 
@@ -54,7 +54,7 @@ class TestLogPathResolver:
     def test_packaged_custom_app_name_and_filename(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.setattr(sys, "frozen", True, raising=False)
         monkeypatch.setattr("tokenplatform.core.log.manager.user_log_dir", FixedUserLogDirectory(tmp_path))
-        resolver = LogPathResolver(app_name="CustomApp", filename="custom.log")
+        resolver = LogPathResolver(LogConfig(app_name="CustomApp", filename="custom.log"))
         assert resolver.is_packaged is True
         assert resolver.log_dir == tmp_path / "CustomApp"
         assert resolver.log_path == tmp_path / "CustomApp" / "custom.log"
@@ -71,14 +71,14 @@ class TestLogManagerConstants:
 
 class TestLogManager:
     def test_properties(self, tmp_path: Path) -> None:
-        resolver = LogPathResolver(project_root=tmp_path, filename="custom.log")
-        manager = LogManager(path_resolver=resolver, console=False)
+        resolver = LogPathResolver(LogConfig(project_root=tmp_path, filename="custom.log"))
+        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
         assert manager.path_resolver is resolver
         assert manager.log_path == tmp_path / "logs" / "custom.log"
 
     def test_setup_creates_directory_and_writes_formatted_logs(self, tmp_path: Path) -> None:
-        resolver = LogPathResolver(project_root=tmp_path)
-        manager = LogManager(path_resolver=resolver, console=False)
+        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
+        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
         try:
             manager.setup()
             assert resolver.log_dir.is_dir()
@@ -117,7 +117,7 @@ class TestLogManager:
         assert parts_list[4][1].strip() == "INFO"
 
     def test_repeated_setup_is_idempotent(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=True)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
         try:
             manager.setup()
             assert len(manager._sink_ids) == 2
@@ -135,7 +135,7 @@ class TestLogManager:
         assert captured.err.count("second message") == 1
 
     def test_console_writes_to_stderr(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=True)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
         try:
             manager.setup()
             with TraceContext.scope("trace-console"):
@@ -151,7 +151,7 @@ class TestLogManager:
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=False)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
         try:
             manager.setup()
             assert len(manager._sink_ids) == 1
@@ -163,7 +163,7 @@ class TestLogManager:
         assert "file only message" in manager.log_path.read_text(encoding="utf-8")
 
     def test_context_manager_lifecycle(self, tmp_path: Path) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=False)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
         with manager as entered:
             assert entered is manager
             assert len(manager._sink_ids) == 1
@@ -177,7 +177,7 @@ class TestLogManager:
         assert "after close message" not in manager.log_path.read_text(encoding="utf-8")
 
     def test_scope_restores_log_context_after_exception(self, tmp_path: Path) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=False)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
         try:
             manager.setup()
             with pytest.raises(RuntimeError, match="boom"), TraceContext.scope("trace-boom"):
@@ -193,7 +193,7 @@ class TestLogManager:
         assert parts[4] == "after exception"
 
     def test_close_is_idempotent(self, tmp_path: Path) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=True)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
         manager.close()
         manager.setup()
         assert len(manager._sink_ids) == 2
@@ -202,7 +202,7 @@ class TestLogManager:
         assert manager._sink_ids == []
 
     def test_close_tolerates_already_removed_sinks(self, tmp_path: Path) -> None:
-        manager = LogManager(path_resolver=LogPathResolver(project_root=tmp_path), console=True)
+        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
         manager.setup()
         logger.remove()
         manager.close()
@@ -211,8 +211,8 @@ class TestLogManager:
     def test_rotation_and_retention_prune_old_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(LogManager, "ROTATION", 256)
         monkeypatch.setattr(LogManager, "RETENTION", 3)
-        resolver = LogPathResolver(project_root=tmp_path)
-        manager = LogManager(path_resolver=resolver, console=False)
+        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
+        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
         try:
             manager.setup()
             with TraceContext.scope("trace-rotation"):

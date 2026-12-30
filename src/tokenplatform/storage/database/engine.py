@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import override
@@ -15,16 +16,25 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import ConnectionPoolEntry
 
 
+@dataclass(frozen=True, slots=True)
+class DatabaseConfig:
+    url: str | None = None
+    echo: bool = False
+    pool_pre_ping: bool = True
+    busy_timeout_ms: int = 5000
+    project_root: Path | None = None
+    app_name: str = "TokenPlatform"
+    filename: str = "tokenplatform.db"
+
+
 class DatabasePathResolver:
-    def __init__(
-        self,
-        project_root: Path | None = None,
-        app_name: str = "TokenPlatform",
-        filename: str = "tokenplatform.db",
-    ) -> None:
-        self._project_root = project_root if project_root is not None else Path(__file__).resolve().parents[4]
-        self._app_name = app_name
-        self._filename = filename
+    def __init__(self, config: DatabaseConfig | None = None) -> None:
+        resolved = config if config is not None else DatabaseConfig()
+        self._project_root = (
+            resolved.project_root if resolved.project_root is not None else Path(__file__).resolve().parents[4]
+        )
+        self._app_name = resolved.app_name
+        self._filename = resolved.filename
 
     @property
     def is_packaged(self) -> bool:
@@ -91,18 +101,14 @@ class SessionScope(AbstractContextManager[Session]):
 class DatabaseManager:
     def __init__(
         self,
-        url: str | None = None,
-        *,
-        echo: bool = False,
-        pool_pre_ping: bool = True,
-        busy_timeout_ms: int = 5000,
+        config: DatabaseConfig | None = None,
         path_resolver: DatabasePathResolver | None = None,
     ) -> None:
-        self._path_resolver = path_resolver if path_resolver is not None else DatabasePathResolver()
-        self._url = url if url is not None else self._path_resolver.url
-        self._echo = echo
-        self._pool_pre_ping = pool_pre_ping
-        self._pragma_configurator = SqlitePragmaConfigurator(busy_timeout_ms)
+        resolved = config if config is not None else DatabaseConfig()
+        self._config = resolved
+        self._path_resolver = path_resolver if path_resolver is not None else DatabasePathResolver(resolved)
+        self._url = resolved.url if resolved.url is not None else self._path_resolver.url
+        self._pragma_configurator = SqlitePragmaConfigurator(resolved.busy_timeout_ms)
         self._engine = self._build_engine()
         self._session_factory: sessionmaker[Session] = sessionmaker(
             bind=self._engine,
@@ -128,8 +134,8 @@ class DatabaseManager:
             self._ensure_sqlite_directory(url)
         engine = create_engine(
             url,
-            echo=self._echo,
-            pool_pre_ping=self._pool_pre_ping,
+            echo=self._config.echo,
+            pool_pre_ping=self._config.pool_pre_ping,
         )
         if engine.dialect.name == "sqlite":
             event.listen(engine, "connect", self._pragma_configurator)

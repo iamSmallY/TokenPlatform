@@ -10,11 +10,12 @@ from pytest_mock import MockerFixture
 from sqlalchemy import Engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from tokenplatform.core.log import LogManager
+from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.manager import LogPathResolver
 from tokenplatform.di.providers.base import BaseProvider
-from tokenplatform.di.providers.core import CoreProvider, LogConfig
-from tokenplatform.di.providers.storage import DatabaseConfig, StorageProvider
+from tokenplatform.di.providers.core import CoreProvider
+from tokenplatform.di.providers.storage import StorageProvider
+from tokenplatform.storage.database import DatabaseConfig
 from tokenplatform.storage.database.engine import DatabaseManager, DatabasePathResolver
 
 

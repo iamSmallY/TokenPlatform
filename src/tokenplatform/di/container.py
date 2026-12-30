@@ -13,8 +13,10 @@ from dishka import (
 from dishka.integrations.fastapi import FastapiProvider, setup_dishka
 from fastapi import FastAPI
 
-from tokenplatform.di.providers.core import CoreProvider, LogConfig
-from tokenplatform.di.providers.storage import DatabaseConfig, StorageProvider
+from tokenplatform.core.log import LogConfig
+from tokenplatform.di.providers.core import CoreProvider
+from tokenplatform.di.providers.storage import StorageProvider
+from tokenplatform.storage.database import DatabaseConfig
 
 
 @dataclass(frozen=True, slots=True)

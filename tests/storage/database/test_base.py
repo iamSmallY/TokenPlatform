@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from tokenplatform.storage.database import DatabaseManager
+from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database.base import NAMING_CONVENTION, Audited, Base
 from tokenplatform.storage.database.types import UtcDateTime
 
@@ -33,7 +33,7 @@ class TestTypeAnnotationMap:
         assert isinstance(SampleAnnotationEntity.__table__.c.occurred_at.type, UtcDateTime)
 
     def test_datetime_round_trip_preserves_utc(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             Base.metadata.create_all(manager.engine)
             shifted = datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone(timedelta(hours=8)))
@@ -58,7 +58,7 @@ class TestAudited:
         assert [column.name for column in SampleAuditEntity.__mapper__.primary_key] == ["id"]
 
     def test_insert_populates_id_and_timestamps(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             Base.metadata.create_all(manager.engine)
             with manager.session_scope() as session:
@@ -75,7 +75,7 @@ class TestAudited:
             manager.dispose()
 
     def test_orm_update_refreshes_updated_at(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             Base.metadata.create_all(manager.engine)
             with manager.session_scope() as session:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 from contextlib import AbstractContextManager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import ClassVar, override
@@ -12,16 +13,23 @@ from platformdirs import user_log_dir
 from tokenplatform.core.log.context import TraceContext
 
 
+@dataclass(frozen=True, slots=True)
+class LogConfig:
+    project_root: Path | None = None
+    app_name: str = "TokenPlatform"
+    filename: str = "tokenplatform.log"
+    level: str = "INFO"
+    console: bool = True
+
+
 class LogPathResolver:
-    def __init__(
-        self,
-        project_root: Path | None = None,
-        app_name: str = "TokenPlatform",
-        filename: str = "tokenplatform.log",
-    ) -> None:
-        self._project_root = project_root if project_root is not None else Path(__file__).resolve().parents[4]
-        self._app_name = app_name
-        self._filename = filename
+    def __init__(self, config: LogConfig | None = None) -> None:
+        resolved = config if config is not None else LogConfig()
+        self._project_root = (
+            resolved.project_root if resolved.project_root is not None else Path(__file__).resolve().parents[4]
+        )
+        self._app_name = resolved.app_name
+        self._filename = resolved.filename
 
     @property
     def is_packaged(self) -> bool:
@@ -47,13 +55,12 @@ class LogManager(AbstractContextManager["LogManager"]):
 
     def __init__(
         self,
+        config: LogConfig | None = None,
         path_resolver: LogPathResolver | None = None,
-        level: str = "INFO",
-        console: bool = True,
     ) -> None:
-        self._path_resolver = path_resolver if path_resolver is not None else LogPathResolver()
-        self._level = level
-        self._console = console
+        resolved = config if config is not None else LogConfig()
+        self._config = resolved
+        self._path_resolver = path_resolver if path_resolver is not None else LogPathResolver(resolved)
         self._sink_ids: list[int] = []
 
     @property
@@ -71,15 +78,15 @@ class LogManager(AbstractContextManager["LogManager"]):
         logger.configure(extra={"trace_id": TraceContext.DEFAULT_TRACE_ID})
         file_sink_id = logger.add(
             self.log_path,
-            level=self._level,
+            level=self._config.level,
             format=self.LOG_FORMAT,
             rotation=self.ROTATION,
             retention=self.RETENTION,
             encoding="utf-8",
         )
         self._sink_ids.append(file_sink_id)
-        if self._console:
-            console_sink_id = logger.add(sys.stderr, level=self._level, format=self.LOG_FORMAT)
+        if self._config.console:
+            console_sink_id = logger.add(sys.stderr, level=self._config.level, format=self.LOG_FORMAT)
             self._sink_ids.append(console_sink_id)
 
     def close(self) -> None:

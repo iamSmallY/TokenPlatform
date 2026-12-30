@@ -10,7 +10,7 @@ from sqlalchemy import Engine, event, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError
 
-from tokenplatform.storage.database import DatabaseManager
+from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database import engine as database_engine
 from tokenplatform.storage.database.engine import (
     DatabasePathResolver,
@@ -64,7 +64,7 @@ class TestDatabasePathResolver:
 
     def test_development_custom_project_root(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = DatabasePathResolver(project_root=tmp_path)
+        resolver = DatabasePathResolver(DatabaseConfig(project_root=tmp_path))
         expected_path = tmp_path / "data" / "tokenplatform.db"
         assert resolver.is_packaged is False
         assert resolver.db_path == expected_path
@@ -84,7 +84,7 @@ class TestDatabasePathResolver:
             "tokenplatform.storage.database.engine.user_data_dir",
             FixedUserDataDirectory(tmp_path),
         )
-        resolver = DatabasePathResolver(app_name="CustomApp", filename="custom.db")
+        resolver = DatabasePathResolver(DatabaseConfig(app_name="CustomApp", filename="custom.db"))
         expected_path = tmp_path / "CustomApp" / "custom.db"
         assert resolver.is_packaged is True
         assert resolver.db_path == expected_path
@@ -99,7 +99,7 @@ class TestSqlitePragmaConfigurator:
 
 class TestDatabaseManager:
     def test_custom_path_resolver(self, tmp_path: Path) -> None:
-        resolver = DatabasePathResolver(project_root=tmp_path, filename="resolved.db")
+        resolver = DatabasePathResolver(DatabaseConfig(project_root=tmp_path, filename="resolved.db"))
         manager = DatabaseManager(path_resolver=resolver)
         try:
             assert manager.url == resolver.url
@@ -113,7 +113,7 @@ class TestDatabaseManager:
     def test_file_backed_sqlite(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nested" / "data" / "test.db"
         explicit_url = f"sqlite:///{db_path.as_posix()}"
-        manager = DatabaseManager(explicit_url, busy_timeout_ms=2500)
+        manager = DatabaseManager(DatabaseConfig(url=explicit_url, busy_timeout_ms=2500))
         try:
             assert manager.url == explicit_url
             assert db_path.parent.is_dir()
@@ -142,7 +142,7 @@ class TestDatabaseManager:
         manager.dispose()
 
     def test_memory_sqlite(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             assert manager.url == "sqlite:///:memory:"
             assert manager.check_connection() is True
@@ -155,14 +155,14 @@ class TestDatabaseManager:
             manager.dispose()
 
     def test_check_connection_failure(self, tmp_path: Path) -> None:
-        manager = DatabaseManager(f"sqlite:///{tmp_path.as_posix()}")
+        manager = DatabaseManager(DatabaseConfig(url=f"sqlite:///{tmp_path.as_posix()}"))
         try:
             assert manager.check_connection() is False
         finally:
             manager.dispose()
 
     def test_session_scope_exit_without_enter(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             scope = manager.session_scope()
             assert isinstance(scope, SessionScope)
@@ -171,7 +171,7 @@ class TestDatabaseManager:
             manager.dispose()
 
     def test_session_factory_creates_working_sessions(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             session = manager.session_factory()
             try:
@@ -202,7 +202,7 @@ class TestDatabaseManager:
     def test_sqlite_url_without_database_creates_no_directories(self, monkeypatch: pytest.MonkeyPatch) -> None:
         mkdir_recorder = PathMkdirRecorder()
         monkeypatch.setattr(Path, "mkdir", mkdir_recorder)
-        manager = DatabaseManager("sqlite://")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite://"))
         try:
             assert manager.url == "sqlite://"
             assert manager.check_connection() is True
@@ -222,9 +222,11 @@ class TestDatabaseManager:
         monkeypatch.setattr(event, "listen", listen_recorder)
         monkeypatch.setattr(Path, "mkdir", mkdir_recorder)
         manager = DatabaseManager(
-            "postgresql://user@localhost/tokenplatform",
-            echo=True,
-            pool_pre_ping=False,
+            DatabaseConfig(
+                url="postgresql://user@localhost/tokenplatform",
+                echo=True,
+                pool_pre_ping=False,
+            )
         )
         assert manager.engine is engine_mock
         assert len(create_engine_stub.calls) == 1

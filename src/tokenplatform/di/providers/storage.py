@@ -1,26 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
-from pathlib import Path
 
 from dishka import Scope, provide
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from tokenplatform.di.providers.base import BaseProvider
-from tokenplatform.storage.database.engine import DatabaseManager, DatabasePathResolver
-
-
-@dataclass(frozen=True, slots=True)
-class DatabaseConfig:
-    url: str | None = None
-    echo: bool = False
-    pool_pre_ping: bool = True
-    busy_timeout_ms: int = 5000
-    project_root: Path | None = None
-    app_name: str = "TokenPlatform"
-    filename: str = "tokenplatform.db"
+from tokenplatform.storage.database.engine import (
+    DatabaseConfig,
+    DatabaseManager,
+    DatabasePathResolver,
+)
 
 
 class StorageProvider(BaseProvider):
@@ -30,21 +21,11 @@ class StorageProvider(BaseProvider):
 
     @provide(scope=Scope.APP)
     def provide_database_path_resolver(self) -> DatabasePathResolver:
-        return DatabasePathResolver(
-            project_root=self._config.project_root,
-            app_name=self._config.app_name,
-            filename=self._config.filename,
-        )
+        return DatabasePathResolver(self._config)
 
     @provide(scope=Scope.APP)
     def provide_database_manager(self, path_resolver: DatabasePathResolver) -> Iterable[DatabaseManager]:
-        manager = DatabaseManager(
-            url=self._config.url,
-            echo=self._config.echo,
-            pool_pre_ping=self._config.pool_pre_ping,
-            busy_timeout_ms=self._config.busy_timeout_ms,
-            path_resolver=path_resolver,
-        )
+        manager = DatabaseManager(self._config, path_resolver=path_resolver)
         try:
             yield manager
         finally:

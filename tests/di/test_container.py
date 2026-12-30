@@ -11,11 +11,12 @@ from pytest_mock import MockerFixture
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from tokenplatform.core.log import LogManager
+from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.manager import LogPathResolver
-from tokenplatform.di import ContainerConfig, ContainerFactory, DatabaseConfig, LogConfig
+from tokenplatform.di import ContainerConfig, ContainerFactory
 from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
+from tokenplatform.storage.database import DatabaseConfig
 from tokenplatform.storage.database.engine import DatabaseManager, DatabasePathResolver
 
 
@@ -132,8 +133,10 @@ class TestContainerFactory:
 
     def test_extra_providers_override_default_provider(self, tmp_path: Path) -> None:
         custom_resolver = LogPathResolver(
-            project_root=tmp_path / "override",
-            filename="override.log",
+            LogConfig(
+                project_root=tmp_path / "override",
+                filename="override.log",
+            )
         )
         config = ContainerConfig(
             log=LogConfig(

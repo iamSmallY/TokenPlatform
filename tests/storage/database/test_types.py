@@ -6,7 +6,7 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column
 
-from tokenplatform.storage.database import DatabaseManager
+from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database.base import Base
 from tokenplatform.storage.database.types import UtcDateTime
 
@@ -56,7 +56,7 @@ class TestUtcDateTime:
         assert result.tzinfo is UTC
 
     def test_orm_round_trip(self) -> None:
-        manager = DatabaseManager("sqlite:///:memory:")
+        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
         try:
             Base.metadata.create_all(manager.engine)
             naive = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC).replace(tzinfo=None)
