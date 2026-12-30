@@ -3,6 +3,8 @@ name = "TokenPlatform"
 version = "0.1.0"
 description = ""
 readme = "README.md"
+license = "LicenseRef-MITNC-1.1"
+license-files = ["LICENSE"]
 authors = [
     { name = "SmallY", email = "git@smallyy.cn" }
 ]

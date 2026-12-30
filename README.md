@@ -34,3 +34,11 @@
 - **存储与迁移**：SQLite（WAL 模式）、同步 SQLAlchemy、Alembic
 - **前端**：React、HeroUI
 - **桌面打包**：Python WebView 容器 + 系统托盘常驻
+
+## 许可证
+
+本项目采用 [MIT + No Capture License (MITNC-1.1)](./LICENSE)。
+
+- 对所有非排除方（包括个人开发者与合规商业项目），授权范围与标准 MIT 基本一致，可自由使用、修改、分发与商用。
+- 本项目选用 MITNC-1.1，意在反对以 **Anthropic** 为代表的**不对称研究限制**与**不对称特权/邀请制门控**做法：对触发协议 Section 2(a) 行为条件的 AI 实验室及其关联主体保留包括抓取、训练、蒸馏与评测在内的一切权利。
+- 具体适用范围、安全港与退出机制均以 [`LICENSE`](./LICENSE) 全文为准。
