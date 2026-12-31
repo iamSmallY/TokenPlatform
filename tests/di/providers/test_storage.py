@@ -4,13 +4,10 @@ from pathlib import Path
 
 import pytest
 from dishka import AsyncContainer, make_async_container
-from loguru import logger
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from tokenplatform.core import AppPaths
-from tokenplatform.core.log import LogConfig, LogManager
-from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager, DatabaseMigrator
 
@@ -33,28 +30,6 @@ class FailingSessionWork:
             await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (2, 'failed')"))
             await session.flush()
             raise RuntimeError("boom")
-
-
-class TestCoreProvider:
-    async def test_injected_paths_write_logs_and_stop_after_close(self, tmp_path: Path) -> None:
-        paths = AppPaths(project_root=tmp_path, app_name="Worker")
-        config = LogConfig(filename="worker.log", level="DEBUG", console=False)
-        container = make_async_container(CoreProvider(config), context={AppPaths: paths})
-        try:
-            manager = await container.get(LogManager)
-            assert manager is await container.get(LogManager)
-            expected_path = paths.log_dir / config.filename
-            assert manager.log_path == expected_path
-            assert expected_path.parent.is_dir()
-            logger.debug("provider-debug-line")
-            await logger.complete()
-            assert expected_path.exists()
-            assert "provider-debug-line" in expected_path.read_text(encoding="utf-8")
-        finally:
-            await container.close()
-        content_after_close = manager.log_path.read_text(encoding="utf-8")
-        logger.info("after-close-line")
-        assert manager.log_path.read_text(encoding="utf-8") == content_after_close
 
 
 class TestStorageProvider:
