@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from dishka import AsyncContainer, Scope, make_async_container
+from dishka import AsyncContainer, make_async_container
 from loguru import logger
 from pytest_mock import MockerFixture
 from sqlalchemy import text
@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.manager import LogPathResolver
-from tokenplatform.di.providers.base import BaseProvider
 from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
 from tokenplatform.storage.database import DatabaseConfig
@@ -37,16 +36,6 @@ class FailingSessionWork:
             await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (2, 'failed')"))
             await session.flush()
             raise RuntimeError("boom")
-
-
-class TestBaseProvider:
-    def test_default_scope_is_app(self) -> None:
-        provider = BaseProvider()
-        assert provider.scope is Scope.APP
-
-    def test_custom_scope(self) -> None:
-        provider = BaseProvider(scope=Scope.REQUEST)
-        assert provider.scope is Scope.REQUEST
 
 
 class TestLogConfig:
@@ -74,17 +63,6 @@ class TestLogConfig:
 
 
 class TestCoreProvider:
-    async def test_default_config_resolves_project_paths(self, pytestconfig: pytest.Config) -> None:
-        container = make_async_container(CoreProvider())
-        try:
-            resolver = await container.get(LogPathResolver)
-            assert resolver.is_packaged is False
-            expected_dir = pytestconfig.rootpath / "logs"
-            assert resolver.log_dir == expected_dir
-            assert resolver.log_path == expected_dir / "tokenplatform.log"
-        finally:
-            await container.close()
-
     async def test_custom_config_provides_singleton_log_manager(self, tmp_path: Path) -> None:
         config = LogConfig(
             project_root=tmp_path,
@@ -164,16 +142,6 @@ class TestDatabaseConfig:
 
 
 class TestStorageProvider:
-    async def test_default_config_resolves_project_paths(self, pytestconfig: pytest.Config) -> None:
-        container = make_async_container(StorageProvider())
-        try:
-            resolver = await container.get(DatabasePathResolver)
-            expected_path = pytestconfig.rootpath / "data" / "tokenplatform.db"
-            assert resolver.db_path == expected_path
-            assert resolver.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
-        finally:
-            await container.close()
-
     async def test_custom_config_provides_singleton_resources(
         self,
         tmp_path: Path,

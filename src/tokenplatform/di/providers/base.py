@@ -5,7 +5,8 @@ from typing import override
 from dishka import Provider, Scope
 
 
-class BaseProvider(Provider):
+class ConfiguredProvider[T](Provider):
     @override
-    def __init__(self, scope: Scope | None = Scope.APP) -> None:
-        super().__init__(scope=scope)
+    def __init__(self, config: T) -> None:
+        super().__init__(scope=Scope.APP)
+        self._config = config

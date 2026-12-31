@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx2
+import pytest
 from dishka import AsyncContainer, Provider, Scope, provide
 from dishka.integrations.fastapi import FastapiProvider, FromDishka, inject
 from fastapi import FastAPI
@@ -102,9 +103,20 @@ class TestContainerConfig:
 
 
 class TestContainerFactory:
-    def test_default_config(self) -> None:
-        factory = ContainerFactory()
-        assert factory.config == ContainerConfig()
+    async def test_default_config_resolves_project_paths(self, pytestconfig: pytest.Config) -> None:
+        container = ContainerFactory().create_async_container()
+        try:
+            log_resolver = await container.get(LogPathResolver)
+            database_resolver = await container.get(DatabasePathResolver)
+            expected_log_dir = pytestconfig.rootpath / "logs"
+            assert log_resolver.is_packaged is False
+            assert log_resolver.log_dir == expected_log_dir
+            assert log_resolver.log_path == expected_log_dir / "tokenplatform.log"
+            expected_database_path = pytestconfig.rootpath / "data" / "tokenplatform.db"
+            assert database_resolver.db_path == expected_database_path
+            assert database_resolver.url == f"sqlite+aiosqlite:///{expected_database_path.as_posix()}"
+        finally:
+            await container.close()
 
     def test_custom_config(self, tmp_path: Path) -> None:
         config = ContainerConfig(
