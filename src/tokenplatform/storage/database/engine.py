@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,18 @@ class DatabaseManager(AbstractAsyncContextManager["DatabaseManager"]):
         url = make_url(self._url)
         if url.get_backend_name() == "sqlite":
             self._sqlite_configurator.ensure_directory(url)
+        if not self._config.echo:
+            return self._create_engine(url)
+        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        echo_handler = logging.NullHandler()
+        engine_logger.addHandler(echo_handler)
+        try:
+            return self._create_engine(url)
+        finally:
+            engine_logger.removeHandler(echo_handler)
+            echo_handler.close()
+
+    def _create_engine(self, url: URL) -> AsyncEngine:
         engine = create_async_engine(
             url,
             echo=self._config.echo,

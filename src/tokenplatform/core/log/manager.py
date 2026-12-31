@@ -7,12 +7,15 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import ClassVar, override
+from typing import TYPE_CHECKING, ClassVar, override
 
 from loguru import logger
 
 from tokenplatform.core import AppPaths
 from tokenplatform.core.log.context import TraceContext
+
+if TYPE_CHECKING:
+    from loguru import Record
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,9 +23,14 @@ class LogConfig:
     filename: str = "tokenplatform.log"
     level: str = "INFO"
     console: bool = True
+    third_party_level: str = "INFO"
 
 
 class InterceptHandler(logging.Handler):
+    def __init__(self, level: int = logging.NOTSET) -> None:
+        super().__init__(level=level)
+        self._logger = logger.bind(_from_stdlib=True)
+
     @override
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -34,7 +42,15 @@ class InterceptHandler(logging.Handler):
         while frame is not None and (depth == 0 or frame.f_code.co_filename == logging.__file__):
             frame = frame.f_back
             depth += 1
-        logger.opt(depth=depth, exception=record.exc_info).log(level, "{}", record.getMessage())
+        self._logger.opt(depth=depth, exception=record.exc_info).log(level, "{}", record.getMessage())
+
+
+class BridgedRecordFilter:
+    def __init__(self, application_level: int) -> None:
+        self._application_level = application_level
+
+    def __call__(self, record: Record) -> bool:
+        return bool(record["extra"].get("_from_stdlib")) or record["level"].no >= self._application_level
 
 
 class LogManager(AbstractContextManager["LogManager"]):
@@ -47,6 +63,8 @@ class LogManager(AbstractContextManager["LogManager"]):
     def __init__(self, config: LogConfig, paths: AppPaths) -> None:
         self._config = config
         self._paths = paths
+        self._handler: InterceptHandler | None = None
+        self._root_level: int = logging.NOTSET
 
     @property
     def log_path(self) -> Path:
@@ -54,12 +72,19 @@ class LogManager(AbstractContextManager["LogManager"]):
 
     def setup(self) -> None:
         self.close()
+        application_threshold = logger.level(self._config.level).no
+        third_party_threshold = logger.level(self._config.third_party_level).no
+        sink_level = min(application_threshold, third_party_threshold)
+        sink_filter = (
+            BridgedRecordFilter(application_threshold) if application_threshold > third_party_threshold else None
+        )
         logger.configure(patcher=TraceContext())
         self._paths.log_dir.mkdir(parents=True, exist_ok=True)
         logger.add(
             self.log_path,
-            level=self._config.level,
+            level=sink_level,
             format=self.LOG_FORMAT,
+            filter=sink_filter,
             rotation=self.ROTATION,
             retention=self.RETENTION,
             encoding="utf-8",
@@ -69,19 +94,26 @@ class LogManager(AbstractContextManager["LogManager"]):
         if self._config.console and sys.stderr is not None:
             logger.add(
                 sys.stderr,
-                level=self._config.level,
+                level=sink_level,
                 format=self.LOG_FORMAT,
+                filter=sink_filter,
                 enqueue=True,
                 diagnose=False,
             )
-        logging.basicConfig(handlers=[InterceptHandler()], level=logging.NOTSET, force=True)
-        logging.getLogger("sqlalchemy.engine.Engine").handlers = [logging.NullHandler()]
+        root_logger = logging.getLogger()
+        self._root_level = root_logger.level
+        root_logger.setLevel(third_party_threshold)
+        handler = InterceptHandler(level=third_party_threshold)
+        root_logger.addHandler(handler)
+        self._handler = handler
 
     def close(self) -> None:
-        root_logger = logging.getLogger()
-        root_logger.handlers.clear()
-        root_logger.setLevel(logging.WARNING)
-        logging.getLogger("sqlalchemy.engine.Engine").handlers.clear()
+        if self._handler is not None:
+            root_logger = logging.getLogger()
+            root_logger.removeHandler(self._handler)
+            self._handler.close()
+            self._handler = None
+            root_logger.setLevel(self._root_level)
         logger.remove()
 
     @override

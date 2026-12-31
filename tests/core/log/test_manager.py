@@ -3,16 +3,14 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 import pytest
 from loguru import logger
-from sqlalchemy.log import InstanceLogger
 
 from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.context import TraceContext
-from tokenplatform.core.log.manager import InterceptHandler
 
 if TYPE_CHECKING:
     from loguru import Message
@@ -24,6 +22,16 @@ class MessageCollector:
 
     def __call__(self, message: Message) -> None:
         self.messages.append(str(message))
+
+
+class RecordCollector(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    @override
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
 
 
 class TraceRecorder:
@@ -312,61 +320,119 @@ class TestStdlibLoggingInterception:
         assert "after close stdlib message" not in content
         assert collector.messages == []
 
-    def test_root_logger_and_sqlalchemy_handlers_are_cleared_after_close(self, tmp_path: Path) -> None:
+    def test_close_restores_external_logging_state_and_keeps_handlers(self, tmp_path: Path) -> None:
         root_logger = logging.getLogger()
-        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
-        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)):
-            assert root_logger.level == logging.NOTSET
-            assert len(root_logger.handlers) == 1
-            assert isinstance(root_logger.handlers[0], InterceptHandler)
-        assert root_logger.handlers == []
-        assert root_logger.level == logging.WARNING
-        assert engine_logger.handlers == []
-
-    def test_sqlalchemy_echo_logger_flows_to_loguru_without_stdout_handler(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
-        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
-            instance_logger = InstanceLogger(True, "sqlalchemy.engine.Engine")
-            instance_logger.info("echo probe message")
-            handlers_during_setup = list(engine_logger.handlers)
-        content = manager.log_path.read_text(encoding="utf-8")
-        captured = capsys.readouterr()
-        echo_line = next(line for line in content.splitlines() if "echo probe message" in line)
-        assert "| INFO" in echo_line
-        assert len(handlers_during_setup) == 1
-        assert isinstance(handlers_during_setup[0], logging.NullHandler)
-        assert not any(isinstance(handler, logging.StreamHandler) for handler in handlers_during_setup)
-        assert "echo probe message" not in captured.out
-        assert "echo probe message" not in captured.err
-        assert engine_logger.handlers == []
-
-    def test_preexisting_sqlalchemy_stream_handler_is_replaced_and_cleared_on_close(
-        self,
-        tmp_path: Path,
-        capsys: pytest.CaptureFixture[str],
-    ) -> None:
-        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
-        original_handlers = list(engine_logger.handlers)
-        stdout_handler = logging.StreamHandler(sys.stdout)
-        engine_logger.addHandler(stdout_handler)
+        stdlib_logger = logging.getLogger("tokenplatform.tests.external")
+        original_root_level = root_logger.level
+        existing_handler = RecordCollector()
+        runtime_handler = RecordCollector()
+        root_logger.addHandler(existing_handler)
         try:
-            with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
-                handlers_during_setup = list(engine_logger.handlers)
-                instance_logger = InstanceLogger(True, "sqlalchemy.engine.Engine")
-                instance_logger.info("preexisting stream handler probe")
+            root_logger.setLevel(logging.ERROR)
+            config = LogConfig(level="WARNING", third_party_level="INFO", console=False)
+            with LogManager(config, paths=AppPaths(project_root=tmp_path)) as manager:
+                assert root_logger.level == logging.INFO
+                stdlib_logger.info("setup info message")
+                root_logger.addHandler(runtime_handler)
+                stdlib_logger.warning("runtime warning message")
+            assert "setup info message" in existing_handler.messages
+            assert "runtime warning message" in existing_handler.messages
+            assert "runtime warning message" in runtime_handler.messages
+            assert root_logger.level == logging.ERROR
+            stdlib_logger.error("after close error message")
             content = manager.log_path.read_text(encoding="utf-8")
-            captured = capsys.readouterr()
-            probe_line = next(line for line in content.splitlines() if "preexisting stream handler probe" in line)
-            assert "| INFO" in probe_line
-            assert len(handlers_during_setup) == 1
-            assert isinstance(handlers_during_setup[0], logging.NullHandler)
-            assert not any(isinstance(handler, logging.StreamHandler) for handler in handlers_during_setup)
-            assert "preexisting stream handler probe" not in captured.out
-            assert "preexisting stream handler probe" not in captured.err
-            assert engine_logger.handlers == []
+            assert "setup info message" in content
+            assert "runtime warning message" in content
+            assert "after close error message" not in content
+            assert "after close error message" in existing_handler.messages
+            assert "after close error message" in runtime_handler.messages
         finally:
-            engine_logger.handlers = original_handlers
+            root_logger.removeHandler(existing_handler)
+            root_logger.removeHandler(runtime_handler)
+            existing_handler.close()
+            runtime_handler.close()
+            root_logger.setLevel(original_root_level)
+
+    def test_close_without_setup_preserves_external_stdlib_state(self, tmp_path: Path) -> None:
+        root_logger = logging.getLogger()
+        original_root_level = root_logger.level
+        handler = RecordCollector()
+        root_logger.addHandler(handler)
+        try:
+            root_logger.setLevel(logging.WARNING)
+            manager = LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path))
+            manager.close()
+            logging.getLogger("thirdparty.after_close").warning("external warning preserved")
+            assert root_logger.level == logging.WARNING
+            assert "external warning preserved" in handler.messages
+        finally:
+            root_logger.removeHandler(handler)
+            handler.close()
+            root_logger.setLevel(original_root_level)
+
+    def test_repeated_setup_records_stdlib_messages_once(self, tmp_path: Path) -> None:
+        stdlib_logger = logging.getLogger("tokenplatform.tests.repeated")
+        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
+            manager.setup()
+            stdlib_logger.info("before repeated setup")
+            manager.setup()
+            stdlib_logger.info("after repeated setup")
+        content = manager.log_path.read_text(encoding="utf-8")
+        assert content.count("before repeated setup") == 1
+        assert content.count("after repeated setup") == 1
+
+    @pytest.mark.parametrize(
+        ("config", "native_levels", "stdlib_levels"),
+        [
+            (LogConfig(level="DEBUG"), ("DEBUG", "INFO", "WARNING"), ("INFO", "WARNING")),
+            (
+                LogConfig(level="DEBUG", third_party_level="DEBUG"),
+                ("DEBUG", "INFO", "WARNING"),
+                ("DEBUG", "INFO", "WARNING"),
+            ),
+            (LogConfig(level="WARNING", third_party_level="DEBUG"), ("WARNING",), ("DEBUG", "INFO", "WARNING")),
+            (LogConfig(level="DEBUG", third_party_level="WARNING"), ("DEBUG", "INFO", "WARNING"), ("WARNING",)),
+        ],
+    )
+    def test_application_and_third_party_levels_are_independent(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        config: LogConfig,
+        native_levels: tuple[str, ...],
+        stdlib_levels: tuple[str, ...],
+    ) -> None:
+        root_logger = logging.getLogger()
+        original_root_level = root_logger.level
+        stdlib_logger = logging.getLogger("tokenplatform.tests.probe")
+        forced_child = logging.getLogger("tokenplatform.tests.forced")
+        original_stdlib_level = stdlib_logger.level
+        original_forced_level = forced_child.level
+        try:
+            stdlib_logger.setLevel(logging.NOTSET)
+            forced_child.setLevel(logging.DEBUG)
+            with LogManager(config, paths=AppPaths(project_root=tmp_path)) as manager:
+                for level_name in ("DEBUG", "INFO", "WARNING"):
+                    lowered = level_name.lower()
+                    logging_level = logging.getLevelNamesMapping()[level_name]
+                    logger.log(level_name, f"native-{lowered}-marker")
+                    stdlib_logger.log(logging_level, f"stdlib-{lowered}-marker")
+                    forced_child.log(logging_level, f"forced-{lowered}-marker")
+            content = manager.log_path.read_text(encoding="utf-8")
+            captured_err = capsys.readouterr().err
+            for level_name in ("DEBUG", "INFO", "WARNING"):
+                lowered = level_name.lower()
+                native_marker = f"native-{lowered}-marker"
+                native_count = 1 if level_name in native_levels else 0
+                assert content.count(native_marker) == native_count
+                assert captured_err.count(native_marker) == native_count
+                for source in ("stdlib", "forced"):
+                    stdlib_marker = f"{source}-{lowered}-marker"
+                    stdlib_count = 1 if level_name in stdlib_levels else 0
+                    assert content.count(stdlib_marker) == stdlib_count
+                    assert captured_err.count(stdlib_marker) == stdlib_count
+            assert root_logger.level == original_root_level
+        finally:
+            root_logger.setLevel(original_root_level)
+            stdlib_logger.setLevel(original_stdlib_level)
+            forced_child.setLevel(original_forced_level)

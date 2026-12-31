@@ -9,11 +9,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.engine.interfaces import DBAPIConnection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, NoSuchModuleError
 from sqlalchemy.pool import ConnectionPoolEntry
 
 from tokenplatform.core import AppPaths
 from tokenplatform.core import paths as paths_module
+from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database import engine as database_engine
 from tokenplatform.storage.database.engine import SqliteEngineConfigurator
@@ -253,9 +254,61 @@ class TestDatabaseManager:
                 )
         finally:
             engine_logger.removeHandler(collector)
+            collector.close()
             engine_logger.setLevel(previous_level)
         assert any("SELECT" in message for message in collector.messages)
         assert all("classified-token" not in message for message in collector.messages)
+
+    @pytest.mark.parametrize("echo", [False, True])
+    async def test_echo_controls_sql_logging_without_driver_debug_stdout_or_parameters(
+        self,
+        echo: bool,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        paths = AppPaths(project_root=tmp_path)
+        bound_value = "classified-secret-token"
+        log_config = LogConfig(filename="echo.log", console=False, level="DEBUG")
+        with LogManager(log_config, paths=paths) as log_manager:
+            async with (
+                DatabaseManager(
+                    DatabaseConfig(url="sqlite+aiosqlite:///:memory:", echo=echo),
+                    paths,
+                ) as manager,
+                manager.engine.connect() as connection,
+            ):
+                await connection.execute(
+                    text("SELECT :secret_value AS echo_marker_4f9c"),
+                    {"secret_value": bound_value},
+                )
+                logging.getLogger("aiosqlite").debug("driver-debug-probe")
+        content = log_manager.log_path.read_text(encoding="utf-8")
+        captured = capsys.readouterr()
+        assert content.count("echo_marker_4f9c") == int(echo)
+        assert "echo_marker_4f9c" not in captured.out
+        assert "echo_marker_4f9c" not in captured.err
+        for output in (content, captured.out, captured.err):
+            assert bound_value not in output
+            assert "driver-debug-probe" not in output
+
+    def test_failed_echo_engine_construction_preserves_external_engine_handler(self) -> None:
+        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        collector = LogRecordCollector()
+        previous_level = engine_logger.level
+        engine_logger.addHandler(collector)
+        engine_logger.setLevel(logging.INFO)
+        try:
+            with pytest.raises(NoSuchModuleError):
+                DatabaseManager(
+                    DatabaseConfig(url="unsupporteddialect://localhost/missing", echo=True),
+                    AppPaths(),
+                )
+            engine_logger.info("post failure probe")
+        finally:
+            engine_logger.removeHandler(collector)
+            collector.close()
+            engine_logger.setLevel(previous_level)
+        assert collector.messages == ["post failure probe"]
 
     async def test_non_sqlite_engine_skips_sqlite_configuration(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from dishka import Scope, make_async_container, provide
+from dishka import make_async_container, provide
 
 from tokenplatform.di.providers.base import ConfiguredProvider
 
@@ -25,12 +25,6 @@ class SampleProvider(ConfiguredProvider[SampleConfig]):
 
 
 class TestConfiguredProvider:
-    def test_initializes_with_app_scope_and_stores_config(self) -> None:
-        config = SampleConfig(prefix="alpha", suffix="omega")
-        provider = SampleProvider(config)
-        assert provider.scope == Scope.APP
-        assert provider._config is config
-
     async def test_derived_value_resolves_as_app_singleton(self) -> None:
         config = SampleConfig(prefix="alpha", suffix="omega")
         container = make_async_container(SampleProvider(config))

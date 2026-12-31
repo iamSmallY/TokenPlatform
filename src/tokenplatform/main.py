@@ -38,18 +38,7 @@ class Application:
 
 
 class ApplicationProvider(Provider):
-    @provide(scope=Scope.APP)
-    def provide_application(
-        self,
-        log_manager: LogManager,
-        database_manager: DatabaseManager,
-        migrator: DatabaseMigrator,
-    ) -> Application:
-        return Application(
-            log_manager=log_manager,
-            database_manager=database_manager,
-            migrator=migrator,
-        )
+    application = provide(Application, scope=Scope.APP)
 
 
 def main() -> None:
