@@ -27,9 +27,10 @@ class AlembicMigrationEnvironment:
             self.run_migrations_online()
 
     def resolve_url(self) -> str:
-        url = self._config.get_main_option("sqlalchemy.url") or DatabasePathResolver().url
-        self._config.set_main_option("sqlalchemy.url", url)
-        return url
+        configured_url = self._config.get_main_option("sqlalchemy.url")
+        if configured_url:
+            return configured_url
+        return f"sqlite:///{DatabasePathResolver().db_path.as_posix()}"
 
     def ensure_sqlite_directory(self, url: str) -> None:
         database = make_url(url).database
@@ -56,6 +57,7 @@ class AlembicMigrationEnvironment:
             self._config.get_section(self._config.config_ini_section, {}),
             prefix="sqlalchemy.",
             poolclass=pool.NullPool,
+            url=url,
         )
         if make_url(url).get_backend_name() == "sqlite":
             self.ensure_sqlite_directory(url)

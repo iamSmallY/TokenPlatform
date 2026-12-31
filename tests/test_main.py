@@ -12,21 +12,21 @@ from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 
 
 class TestApplication:
-    def test_run_without_container_logs_and_checks_connection(
+    async def test_run_without_container_logs_and_checks_connection(
         self,
         tmp_path: Path,
         mocker: MockerFixture,
     ) -> None:
         log_config = LogConfig(project_root=tmp_path, filename="application.log", console=False)
         log_manager = LogManager(log_config)
-        database_manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
+        database_manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         check_connection_spy = mocker.spy(DatabaseManager, "check_connection")
 
         with log_manager:
             try:
-                Application(log_manager=log_manager, database_manager=database_manager).run()
+                await Application(log_manager=log_manager, database_manager=database_manager).run()
             finally:
-                database_manager.dispose()
+                await database_manager.dispose()
 
         log_path = tmp_path / "logs" / "application.log"
         assert log_path.exists()
@@ -45,7 +45,7 @@ class TestMain:
     ) -> None:
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, filename="application.log", console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         setup_spy = mocker.spy(LogManager, "setup")
         close_spy = mocker.spy(LogManager, "close")
@@ -77,11 +77,11 @@ class TestMain:
     ) -> None:
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, filename="failure.log", console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         close_spy = mocker.spy(LogManager, "close")
         dispose_spy = mocker.spy(DatabaseManager, "dispose")
-        mocker.patch.object(Application, "run", side_effect=RuntimeError("run failed"))
+        mocker.patch.object(Application, "run", new_callable=mocker.AsyncMock, side_effect=RuntimeError("run failed"))
 
         with pytest.raises(RuntimeError, match="run failed"):
             main(config=config)
@@ -97,13 +97,14 @@ class TestMain:
     ) -> None:
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, filename="failure.log", console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         close_spy = mocker.spy(LogManager, "close")
         dispose_spy = mocker.spy(DatabaseManager, "dispose")
         check_connection_mock = mocker.patch.object(
             DatabaseManager,
             "check_connection",
+            new_callable=mocker.AsyncMock,
             side_effect=RuntimeError("check failed"),
         )
 
@@ -116,11 +117,11 @@ class TestMain:
         assert close_spy.call_args.args[0]._sink_ids == []
 
     def test_main_without_config_uses_default_configuration(self, mocker: MockerFixture) -> None:
-        container = mocker.MagicMock()
+        container = mocker.AsyncMock()
         application = container.get.return_value
         create_container_mock = mocker.patch.object(
             ContainerFactory,
-            "create_container",
+            "create_async_container",
             autospec=True,
             return_value=container,
         )
@@ -132,6 +133,6 @@ class TestMain:
         assert factory.config == ContainerConfig()
         providers = factory.build_providers()
         assert any(isinstance(provider, ApplicationProvider) for provider in providers)
-        container.get.assert_called_once_with(Application)
-        application.run.assert_called_once_with()
-        container.close.assert_called_once_with()
+        container.get.assert_awaited_once_with(Application)
+        application.run.assert_awaited_once_with()
+        container.close.assert_awaited_once_with()

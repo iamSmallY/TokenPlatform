@@ -32,20 +32,21 @@ class TestTypeAnnotationMap:
     def test_datetime_annotation_uses_utc_datetime(self) -> None:
         assert isinstance(SampleAnnotationEntity.__table__.c.occurred_at.type, UtcDateTime)
 
-    def test_datetime_round_trip_preserves_utc(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
+    async def test_datetime_round_trip_preserves_utc(self) -> None:
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         try:
-            Base.metadata.create_all(manager.engine)
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
             shifted = datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone(timedelta(hours=8)))
-            with manager.session_scope() as session:
+            async with manager.session_factory.begin() as session:
                 session.add(SampleAnnotationEntity(id=1, occurred_at=shifted))
-            with manager.session_scope() as session:
-                row = session.get(SampleAnnotationEntity, 1)
+            async with manager.session_factory() as session:
+                row = await session.get(SampleAnnotationEntity, 1)
                 assert row is not None
                 assert row.occurred_at == datetime(2024, 5, 5, 23, 8, 9, tzinfo=UTC)
                 assert row.occurred_at.tzinfo is UTC
         finally:
-            manager.dispose()
+            await manager.dispose()
 
 
 class TestAudited:
@@ -57,46 +58,48 @@ class TestAudited:
         assert next(iter(SampleAuditEntity.__table__.columns.keys())) == "id"
         assert [column.name for column in SampleAuditEntity.__mapper__.primary_key] == ["id"]
 
-    def test_insert_populates_id_and_timestamps(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
+    async def test_insert_populates_id_and_timestamps(self) -> None:
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         try:
-            Base.metadata.create_all(manager.engine)
-            with manager.session_scope() as session:
-                created = SampleAuditEntity(name="sample")
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            created = SampleAuditEntity(name="sample")
+            async with manager.session_factory.begin() as session:
                 session.add(created)
-            with manager.session_scope() as session:
-                row = session.get(SampleAuditEntity, created.id)
+            async with manager.session_factory() as session:
+                row = await session.get(SampleAuditEntity, created.id)
                 assert row is not None
                 assert isinstance(row.id, UUID)
                 assert row.id.version == 7
                 assert row.created_at.tzinfo is UTC
                 assert row.updated_at.tzinfo is UTC
         finally:
-            manager.dispose()
+            await manager.dispose()
 
-    def test_orm_update_refreshes_updated_at(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
+    async def test_orm_update_refreshes_updated_at(self) -> None:
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         try:
-            Base.metadata.create_all(manager.engine)
-            with manager.session_scope() as session:
-                created = SampleAuditEntity(name="before")
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            created = SampleAuditEntity(name="before")
+            async with manager.session_factory.begin() as session:
                 session.add(created)
             entity_id = created.id
-            with manager.session_scope() as session:
-                session.execute(
+            async with manager.session_factory.begin() as session:
+                await session.execute(
                     text("UPDATE sample_audit_entities SET updated_at = '2020-01-01 00:00:00' WHERE id = :id"),
                     {"id": entity_id.hex},
                 )
-            with manager.session_scope() as session:
-                loaded = session.get(SampleAuditEntity, entity_id)
+            async with manager.session_factory.begin() as session:
+                loaded = await session.get(SampleAuditEntity, entity_id)
                 assert loaded is not None
                 original_created_at = loaded.created_at
                 loaded.name = "after"
-            with manager.session_scope() as session:
-                updated = session.get(SampleAuditEntity, entity_id)
+            async with manager.session_factory() as session:
+                updated = await session.get(SampleAuditEntity, entity_id)
                 assert updated is not None
                 assert updated.name == "after"
                 assert updated.created_at == original_created_at
                 assert updated.updated_at > datetime(2020, 1, 1, tzinfo=UTC)
         finally:
-            manager.dispose()
+            await manager.dispose()

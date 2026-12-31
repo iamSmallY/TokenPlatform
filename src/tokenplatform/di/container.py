@@ -3,13 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from dishka import (
-    AsyncContainer,
-    Container,
-    Provider,
-    make_async_container,
-    make_container,
-)
+from dishka import AsyncContainer, Provider, make_async_container
 from dishka.integrations.fastapi import FastapiProvider, setup_dishka
 from fastapi import FastAPI
 
@@ -43,9 +37,6 @@ class ContainerFactory:
             providers.append(FastapiProvider())
         providers.extend(self._extra_providers)
         return tuple(providers)
-
-    def create_container(self) -> Container:
-        return make_container(*self.build_providers())
 
     def create_async_container(self, *, include_fastapi: bool = False) -> AsyncContainer:
         return make_async_container(*self.build_providers(include_fastapi=include_fastapi))

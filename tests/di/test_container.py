@@ -3,13 +3,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-from dishka import AsyncContainer, Container, Provider, Scope, provide
+import httpx2
+from dishka import AsyncContainer, Provider, Scope, provide
 from dishka.integrations.fastapi import FastapiProvider, FromDishka, inject
 from fastapi import FastAPI
 from pytest_mock import MockerFixture
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.manager import LogPathResolver
@@ -45,19 +45,20 @@ class InjectionEndpoints:
     def __init__(self) -> None:
         self.log_managers: list[LogManager] = []
         self.database_managers: list[DatabaseManager] = []
-        self.sessions: list[Session] = []
+        self.sessions: list[AsyncSession] = []
 
     @inject
     async def read_probe(
         self,
         log_manager: FromDishka[LogManager],
         database_manager: FromDishka[DatabaseManager],
-        session: FromDishka[Session],
+        session: FromDishka[AsyncSession],
     ) -> dict[str, str]:
         self.log_managers.append(log_manager)
         self.database_managers.append(database_manager)
         self.sessions.append(session)
-        probe = session.execute(text("SELECT 1")).scalar_one()
+        result = await session.execute(text("SELECT 1"))
+        probe = result.scalar_one()
         return {
             "log_path": log_manager.log_path.as_posix(),
             "database_url": database_manager.url,
@@ -65,23 +66,24 @@ class InjectionEndpoints:
         }
 
     @inject
-    async def create_sample_table(self, session: FromDishka[Session]) -> dict[str, str]:
+    async def create_sample_table(self, session: FromDishka[AsyncSession]) -> dict[str, str]:
         self.sessions.append(session)
-        session.execute(text("CREATE TABLE IF NOT EXISTS sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
-        session.commit()
+        await session.execute(text("CREATE TABLE IF NOT EXISTS sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
+        await session.commit()
         return {"status": "created"}
 
     @inject
-    async def fail_sample_write(self, session: FromDishka[Session]) -> dict[str, str]:
+    async def fail_sample_write(self, session: FromDishka[AsyncSession]) -> dict[str, str]:
         self.sessions.append(session)
-        session.execute(text("INSERT INTO sample_rows (id, value) VALUES (1, 'failed')"))
-        session.flush()
+        await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (1, 'failed')"))
+        await session.flush()
         raise RuntimeError("sample write failed")
 
     @inject
-    async def count_sample_rows(self, session: FromDishka[Session]) -> dict[str, str]:
+    async def count_sample_rows(self, session: FromDishka[AsyncSession]) -> dict[str, str]:
         self.sessions.append(session)
-        count = session.execute(text("SELECT COUNT(*) FROM sample_rows")).scalar_one()
+        result = await session.execute(text("SELECT COUNT(*) FROM sample_rows"))
+        count = result.scalar_one()
         return {"count": str(count)}
 
 
@@ -93,7 +95,7 @@ class TestContainerConfig:
 
     def test_custom_values(self, tmp_path: Path) -> None:
         log_config = LogConfig(project_root=tmp_path)
-        database_config = DatabaseConfig(url="sqlite:///:memory:")
+        database_config = DatabaseConfig(url="sqlite+aiosqlite:///:memory:")
         config = ContainerConfig(log=log_config, database=database_config)
         assert config.log is log_config
         assert config.database is database_config
@@ -107,7 +109,7 @@ class TestContainerFactory:
     def test_custom_config(self, tmp_path: Path) -> None:
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         factory = ContainerFactory(config=config)
         assert factory.config is config
@@ -131,7 +133,7 @@ class TestContainerFactory:
         assert isinstance(providers[2], FastapiProvider)
         assert providers[3] is extra
 
-    def test_extra_providers_override_default_provider(self, tmp_path: Path) -> None:
+    async def test_extra_providers_override_default_provider(self, tmp_path: Path) -> None:
         custom_resolver = LogPathResolver(
             LogConfig(
                 project_root=tmp_path / "override",
@@ -149,42 +151,43 @@ class TestContainerFactory:
             config=config,
             extra_providers=[CustomLogPathResolverProvider(custom_resolver)],
         )
-        container = factory.create_container()
+        container = factory.create_async_container()
         try:
-            resolved_resolver = container.get(LogPathResolver)
-            log_manager = container.get(LogManager)
+            resolved_resolver = await container.get(LogPathResolver)
+            log_manager = await container.get(LogManager)
             assert resolved_resolver is custom_resolver
             assert log_manager.path_resolver is custom_resolver
             assert log_manager.log_path == tmp_path / "override" / "logs" / "override.log"
         finally:
-            container.close()
+            await container.close()
 
-    def test_create_container_resolves_configured_services(self, tmp_path: Path) -> None:
+    async def test_create_async_container_resolves_configured_services(self, tmp_path: Path) -> None:
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, filename="sync.log", console=False),
             database=DatabaseConfig(
-                url="sqlite:///:memory:",
                 project_root=tmp_path,
                 filename="sync.db",
             ),
         )
         factory = ContainerFactory(config=config, extra_providers=[GreetingProvider()])
-        container = factory.create_container()
-        assert isinstance(container, Container)
+        container = factory.create_async_container()
+        assert isinstance(container, AsyncContainer)
         try:
-            log_resolver = container.get(LogPathResolver)
-            database_resolver = container.get(DatabasePathResolver)
-            manager = container.get(DatabaseManager)
-            greeting = container.get(Greeting)
+            log_resolver = await container.get(LogPathResolver)
+            database_resolver = await container.get(DatabasePathResolver)
+            manager = await container.get(DatabaseManager)
+            greeting = await container.get(Greeting)
             assert log_resolver.log_path == tmp_path / "logs" / "sync.log"
             expected_database_path = tmp_path / "data" / "sync.db"
             assert database_resolver.db_path == expected_database_path
-            assert database_resolver.url == f"sqlite:///{expected_database_path.as_posix()}"
-            assert manager.url == "sqlite:///:memory:"
-            assert manager.check_connection() is True
+            assert database_resolver.url == f"sqlite+aiosqlite:///{expected_database_path.as_posix()}"
+            assert manager.url == f"sqlite+aiosqlite:///{expected_database_path.as_posix()}"
+            assert isinstance(manager.engine, AsyncEngine)
+            assert isinstance(manager.session_factory, async_sessionmaker)
+            assert await manager.check_connection() is True
             assert greeting == Greeting("hello")
         finally:
-            container.close()
+            await container.close()
 
     async def test_create_async_container_resolves_services(
         self,
@@ -194,7 +197,7 @@ class TestContainerFactory:
         dispose_spy = mocker.spy(DatabaseManager, "dispose")
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, filename="async.log", console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         factory = ContainerFactory(config=config, extra_providers=[GreetingProvider()])
         container = factory.create_async_container()
@@ -205,7 +208,8 @@ class TestContainerFactory:
             greeting = await container.get(Greeting)
             assert log_manager.log_path == tmp_path / "logs" / "async.log"
             assert log_manager.log_path.exists()
-            assert database_manager.check_connection() is True
+            assert database_manager.url == "sqlite+aiosqlite:///:memory:"
+            assert await database_manager.check_connection() is True
             assert greeting == Greeting("hello")
         finally:
             await container.close()
@@ -220,7 +224,7 @@ class TestContainerFactory:
         dispose_spy = mocker.spy(DatabaseManager, "dispose")
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         factory = ContainerFactory(config=config)
         app = FastAPI()
@@ -232,12 +236,12 @@ class TestContainerFactory:
         expected_path = tmp_path / "logs" / "tokenplatform.log"
         expected_payload = {
             "log_path": expected_path.as_posix(),
-            "database_url": "sqlite:///:memory:",
+            "database_url": "sqlite+aiosqlite:///:memory:",
             "probe": "1",
         }
-        transport = httpx.ASGITransport(app=app)
+        transport = httpx2.ASGITransport(app=app)
         try:
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
                 first_response = await client.get("/probe")
                 second_response = await client.get("/probe")
             assert first_response.status_code == 200
@@ -259,22 +263,24 @@ class TestContainerFactory:
         self,
         mocker: MockerFixture,
     ) -> None:
-        config = ContainerConfig(database=DatabaseConfig(url="sqlite:///:memory:"))
+        config = ContainerConfig(database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         factory = ContainerFactory(config=config)
         container = factory.create_async_container()
         try:
             async with container() as first_scope:
-                first_session = await first_scope.get(Session)
+                first_session = await first_scope.get(AsyncSession)
                 first_close_spy = mocker.spy(first_session, "close")
-                assert first_session is await first_scope.get(Session)
-                assert first_session.execute(text("SELECT 1")).scalar_one() == 1
+                assert first_session is await first_scope.get(AsyncSession)
+                first_result = await first_session.execute(text("SELECT 1"))
+                assert first_result.scalar_one() == 1
             assert first_close_spy.call_count == 1
             async with container() as second_scope:
-                second_session = await second_scope.get(Session)
+                second_session = await second_scope.get(AsyncSession)
                 second_close_spy = mocker.spy(second_session, "close")
                 assert second_session is not first_session
-                assert second_session is await second_scope.get(Session)
-                assert second_session.execute(text("SELECT 1")).scalar_one() == 1
+                assert second_session is await second_scope.get(AsyncSession)
+                second_result = await second_session.execute(text("SELECT 1"))
+                assert second_result.scalar_one() == 1
             assert second_close_spy.call_count == 1
         finally:
             await container.close()
@@ -284,19 +290,19 @@ class TestContainerFactory:
         tmp_path: Path,
         mocker: MockerFixture,
     ) -> None:
-        close_spy = mocker.spy(Session, "close")
+        close_spy = mocker.spy(AsyncSession, "close")
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         factory = ContainerFactory(config=config)
         app = FastAPI()
         endpoints = InjectionEndpoints()
         app.add_api_route("/probe", endpoints.read_probe, methods=["GET"])
         container = factory.setup_fastapi(app)
-        transport = httpx.ASGITransport(app=app)
+        transport = httpx2.ASGITransport(app=app)
         try:
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
                 first_response = await client.get("/probe")
                 second_response = await client.get("/probe")
             assert first_response.status_code == 200
@@ -314,10 +320,10 @@ class TestContainerFactory:
         tmp_path: Path,
         mocker: MockerFixture,
     ) -> None:
-        close_spy = mocker.spy(Session, "close")
+        close_spy = mocker.spy(AsyncSession, "close")
         config = ContainerConfig(
             log=LogConfig(project_root=tmp_path, console=False),
-            database=DatabaseConfig(url="sqlite:///:memory:"),
+            database=DatabaseConfig(url="sqlite+aiosqlite:///:memory:"),
         )
         factory = ContainerFactory(config=config)
         app = FastAPI()
@@ -326,9 +332,9 @@ class TestContainerFactory:
         app.add_api_route("/fail", endpoints.fail_sample_write, methods=["GET"])
         app.add_api_route("/count", endpoints.count_sample_rows, methods=["GET"])
         container = factory.setup_fastapi(app)
-        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
         try:
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
                 setup_response = await client.get("/setup")
                 fail_response = await client.get("/fail")
                 count_response = await client.get("/count")

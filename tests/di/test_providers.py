@@ -4,11 +4,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from dishka import Container, Scope, make_container
+from dishka import AsyncContainer, Scope, make_async_container
 from loguru import logger
 from pytest_mock import MockerFixture
-from sqlalchemy import Engine, text
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.manager import LogPathResolver
@@ -28,14 +28,14 @@ class FixedUserLogDirectory:
 
 
 class FailingSessionWork:
-    def __init__(self, container: Container) -> None:
+    def __init__(self, container: AsyncContainer) -> None:
         self._container = container
 
-    def run(self) -> None:
-        with self._container() as request_scope:
-            session = request_scope.get(Session)
-            session.execute(text("INSERT INTO sample_rows (id, value) VALUES (2, 'failed')"))
-            session.flush()
+    async def run(self) -> None:
+        async with self._container() as request_scope:
+            session = await request_scope.get(AsyncSession)
+            await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (2, 'failed')"))
+            await session.flush()
             raise RuntimeError("boom")
 
 
@@ -74,30 +74,30 @@ class TestLogConfig:
 
 
 class TestCoreProvider:
-    def test_default_config_resolves_project_paths(self) -> None:
-        container = make_container(CoreProvider())
+    async def test_default_config_resolves_project_paths(self, pytestconfig: pytest.Config) -> None:
+        container = make_async_container(CoreProvider())
         try:
-            resolver = container.get(LogPathResolver)
+            resolver = await container.get(LogPathResolver)
             assert resolver.is_packaged is False
-            expected_dir = Path(__file__).resolve().parents[2] / "logs"
+            expected_dir = pytestconfig.rootpath / "logs"
             assert resolver.log_dir == expected_dir
             assert resolver.log_path == expected_dir / "tokenplatform.log"
         finally:
-            container.close()
+            await container.close()
 
-    def test_custom_config_provides_singleton_log_manager(self, tmp_path: Path) -> None:
+    async def test_custom_config_provides_singleton_log_manager(self, tmp_path: Path) -> None:
         config = LogConfig(
             project_root=tmp_path,
             filename="worker.log",
             level="DEBUG",
             console=False,
         )
-        container = make_container(CoreProvider(config))
+        container = make_async_container(CoreProvider(config))
         try:
-            resolver = container.get(LogPathResolver)
-            manager = container.get(LogManager)
+            resolver = await container.get(LogPathResolver)
+            manager = await container.get(LogManager)
             assert manager.path_resolver is resolver
-            assert manager is container.get(LogManager)
+            assert manager is await container.get(LogManager)
             expected_path = tmp_path / "logs" / "worker.log"
             assert resolver.log_path == expected_path
             assert manager.log_path == expected_path
@@ -107,13 +107,13 @@ class TestCoreProvider:
             logger.info("provider-log-line")
             assert "provider-log-line" in expected_path.read_text(encoding="utf-8")
         finally:
-            container.close()
+            await container.close()
         assert manager._sink_ids == []
         content_after_close = manager.log_path.read_text(encoding="utf-8")
         logger.info("after-close-line")
         assert manager.log_path.read_text(encoding="utf-8") == content_after_close
 
-    def test_packaged_config_uses_custom_app_name(
+    async def test_packaged_config_uses_custom_app_name(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -124,13 +124,13 @@ class TestCoreProvider:
             FixedUserLogDirectory(tmp_path),
         )
         config = LogConfig(app_name="CustomApp", filename="custom.log", console=False)
-        container = make_container(CoreProvider(config))
+        container = make_async_container(CoreProvider(config))
         try:
-            resolver = container.get(LogPathResolver)
+            resolver = await container.get(LogPathResolver)
             assert resolver.is_packaged is True
             assert resolver.log_path == tmp_path / "CustomApp" / "custom.log"
         finally:
-            container.close()
+            await container.close()
 
 
 class TestDatabaseConfig:
@@ -146,7 +146,7 @@ class TestDatabaseConfig:
 
     def test_custom_values(self, tmp_path: Path) -> None:
         config = DatabaseConfig(
-            url="sqlite:///:memory:",
+            url="sqlite+aiosqlite:///:memory:",
             echo=True,
             pool_pre_ping=False,
             busy_timeout_ms=1500,
@@ -154,7 +154,7 @@ class TestDatabaseConfig:
             app_name="Worker",
             filename="worker.db",
         )
-        assert config.url == "sqlite:///:memory:"
+        assert config.url == "sqlite+aiosqlite:///:memory:"
         assert config.echo is True
         assert config.pool_pre_ping is False
         assert config.busy_timeout_ms == 1500
@@ -164,17 +164,17 @@ class TestDatabaseConfig:
 
 
 class TestStorageProvider:
-    def test_default_config_resolves_project_paths(self) -> None:
-        container = make_container(StorageProvider())
+    async def test_default_config_resolves_project_paths(self, pytestconfig: pytest.Config) -> None:
+        container = make_async_container(StorageProvider())
         try:
-            resolver = container.get(DatabasePathResolver)
-            expected_path = Path(__file__).resolve().parents[2] / "data" / "tokenplatform.db"
+            resolver = await container.get(DatabasePathResolver)
+            expected_path = pytestconfig.rootpath / "data" / "tokenplatform.db"
             assert resolver.db_path == expected_path
-            assert resolver.url == f"sqlite:///{expected_path.as_posix()}"
+            assert resolver.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
         finally:
-            container.close()
+            await container.close()
 
-    def test_custom_config_provides_singleton_resources(
+    async def test_custom_config_provides_singleton_resources(
         self,
         tmp_path: Path,
         mocker: MockerFixture,
@@ -186,90 +186,97 @@ class TestStorageProvider:
             project_root=tmp_path,
             filename="custom.db",
         )
-        container = make_container(StorageProvider(config))
+        container = make_async_container(StorageProvider(config))
         try:
-            resolver = container.get(DatabasePathResolver)
-            manager = container.get(DatabaseManager)
-            engine = container.get(Engine)
-            session_factory = container.get(sessionmaker[Session])
-            assert resolver.db_path == tmp_path / "data" / "custom.db"
-            assert manager is container.get(DatabaseManager)
-            assert manager.url == resolver.url
+            resolver = await container.get(DatabasePathResolver)
+            manager = await container.get(DatabaseManager)
+            engine = await container.get(AsyncEngine)
+            session_factory = await container.get(async_sessionmaker[AsyncSession])
+            expected_path = tmp_path / "data" / "custom.db"
+            assert resolver.db_path == expected_path
+            assert manager is await container.get(DatabaseManager)
+            assert manager.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
             assert engine is manager.engine
             assert session_factory is manager.session_factory
             assert engine.echo is True
-            assert manager.check_connection() is True
-            with engine.connect() as connection:
-                assert connection.execute(text("PRAGMA busy_timeout")).scalar_one() == 2500
+            assert await manager.check_connection() is True
+            async with engine.connect() as connection:
+                busy_timeout = await connection.execute(text("PRAGMA busy_timeout"))
+                assert busy_timeout.scalar_one() == 2500
         finally:
-            container.close()
+            await container.close()
         dispose_spy.assert_called_once_with(manager)
 
-    def test_request_session_is_scoped_and_closed(
+    async def test_request_session_is_scoped_and_closed(
         self,
         mocker: MockerFixture,
     ) -> None:
-        container = make_container(StorageProvider(DatabaseConfig(url="sqlite:///:memory:")))
+        container = make_async_container(StorageProvider(DatabaseConfig(url="sqlite+aiosqlite:///:memory:")))
         try:
-            with container() as first_scope:
-                first_session = first_scope.get(Session)
+            async with container() as first_scope:
+                first_session = await first_scope.get(AsyncSession)
                 close_spy = mocker.spy(first_session, "close")
-                assert first_session is first_scope.get(Session)
-                assert first_session.execute(text("SELECT 1")).scalar_one() == 1
+                assert first_session is await first_scope.get(AsyncSession)
+                first_result = await first_session.execute(text("SELECT 1"))
+                assert first_result.scalar_one() == 1
             assert close_spy.call_count == 1
-            with container() as second_scope:
-                second_session = second_scope.get(Session)
+            async with container() as second_scope:
+                second_session = await second_scope.get(AsyncSession)
                 assert second_session is not first_session
-                assert second_session is second_scope.get(Session)
-                assert second_session.execute(text("SELECT 1")).scalar_one() == 1
+                assert second_session is await second_scope.get(AsyncSession)
+                second_result = await second_session.execute(text("SELECT 1"))
+                assert second_result.scalar_one() == 1
         finally:
-            container.close()
+            await container.close()
 
-    def test_normal_scope_exit_does_not_commit_uncommitted_work(self) -> None:
-        container = make_container(StorageProvider(DatabaseConfig(url="sqlite:///:memory:")))
+    async def test_normal_scope_exit_does_not_commit_uncommitted_work(self) -> None:
+        container = make_async_container(StorageProvider(DatabaseConfig(url="sqlite+aiosqlite:///:memory:")))
         try:
-            with container() as setup_scope:
-                setup_session = setup_scope.get(Session)
-                setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
-                setup_session.commit()
-            with container() as uncommitted_scope:
-                session = uncommitted_scope.get(Session)
-                session.execute(text("INSERT INTO sample_rows (id, value) VALUES (1, 'pending')"))
-                session.flush()
-            with container() as verify_scope:
-                verify_session = verify_scope.get(Session)
-                assert verify_session.execute(text("SELECT COUNT(*) FROM sample_rows")).scalar_one() == 0
+            async with container() as setup_scope:
+                setup_session = await setup_scope.get(AsyncSession)
+                await setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
+                await setup_session.commit()
+            async with container() as uncommitted_scope:
+                session = await uncommitted_scope.get(AsyncSession)
+                await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (1, 'pending')"))
+                await session.flush()
+            async with container() as verify_scope:
+                verify_session = await verify_scope.get(AsyncSession)
+                count_result = await verify_session.execute(text("SELECT COUNT(*) FROM sample_rows"))
+                assert count_result.scalar_one() == 0
         finally:
-            container.close()
+            await container.close()
 
-    def test_failed_scope_rolls_back_uncommitted_work(self) -> None:
-        container = make_container(StorageProvider(DatabaseConfig(url="sqlite:///:memory:")))
+    async def test_failed_scope_rolls_back_uncommitted_work(self) -> None:
+        container = make_async_container(StorageProvider(DatabaseConfig(url="sqlite+aiosqlite:///:memory:")))
         try:
-            with container() as setup_scope:
-                setup_session = setup_scope.get(Session)
-                setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
-                setup_session.commit()
+            async with container() as setup_scope:
+                setup_session = await setup_scope.get(AsyncSession)
+                await setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
+                await setup_session.commit()
             with pytest.raises(RuntimeError, match="boom"):
-                FailingSessionWork(container).run()
-            with container() as verify_scope:
-                verify_session = verify_scope.get(Session)
-                assert verify_session.execute(text("SELECT COUNT(*) FROM sample_rows")).scalar_one() == 0
+                await FailingSessionWork(container).run()
+            async with container() as verify_scope:
+                verify_session = await verify_scope.get(AsyncSession)
+                count_result = await verify_session.execute(text("SELECT COUNT(*) FROM sample_rows"))
+                assert count_result.scalar_one() == 0
         finally:
-            container.close()
+            await container.close()
 
-    def test_committed_work_persists_after_scope_exit(self) -> None:
-        container = make_container(StorageProvider(DatabaseConfig(url="sqlite:///:memory:")))
+    async def test_committed_work_persists_after_scope_exit(self) -> None:
+        container = make_async_container(StorageProvider(DatabaseConfig(url="sqlite+aiosqlite:///:memory:")))
         try:
-            with container() as setup_scope:
-                setup_session = setup_scope.get(Session)
-                setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
-                setup_session.commit()
-            with container() as committing_scope:
-                session = committing_scope.get(Session)
-                session.execute(text("INSERT INTO sample_rows (id, value) VALUES (3, 'kept')"))
-                session.commit()
-            with container() as verify_scope:
-                verify_session = verify_scope.get(Session)
-                assert verify_session.execute(text("SELECT COUNT(*) FROM sample_rows")).scalar_one() == 1
+            async with container() as setup_scope:
+                setup_session = await setup_scope.get(AsyncSession)
+                await setup_session.execute(text("CREATE TABLE sample_rows (id INTEGER PRIMARY KEY, value TEXT)"))
+                await setup_session.commit()
+            async with container() as committing_scope:
+                session = await committing_scope.get(AsyncSession)
+                await session.execute(text("INSERT INTO sample_rows (id, value) VALUES (3, 'kept')"))
+                await session.commit()
+            async with container() as verify_scope:
+                verify_session = await verify_scope.get(AsyncSession)
+                count_result = await verify_session.execute(text("SELECT COUNT(*) FROM sample_rows"))
+                assert count_result.scalar_one() == 1
         finally:
-            container.close()
+            await container.close()

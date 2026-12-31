@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from dishka import Scope, provide
 from loguru import logger
 
@@ -14,13 +16,23 @@ class Application:
         self._log_manager = log_manager
         self._database_manager = database_manager
 
-    def run(self) -> None:
-        database_connected = self._database_manager.check_connection()
+    async def run(self) -> None:
+        database_connected = await self._database_manager.check_connection()
         logger.info(
             "TokenPlatform started; log_path={}; database_connected={}",
             self._log_manager.log_path,
             database_connected,
         )
+
+    @classmethod
+    async def launch(cls, config: ContainerConfig | None) -> None:
+        factory = ContainerFactory(config=config, extra_providers=[ApplicationProvider()])
+        container = factory.create_async_container()
+        try:
+            application = await container.get(cls)
+            await application.run()
+        finally:
+            await container.close()
 
 
 class ApplicationProvider(BaseProvider):
@@ -30,12 +42,4 @@ class ApplicationProvider(BaseProvider):
 
 
 def main(config: ContainerConfig | None = None) -> None:
-    factory = ContainerFactory(config=config, extra_providers=[ApplicationProvider()])
-    container = factory.create_container()
-    try:
-        container.get(Application).run()
-    finally:
-        container.close()
-
-
-__all__ = ["Application", "ApplicationProvider", "main"]
+    asyncio.run(Application.launch(config))

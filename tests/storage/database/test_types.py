@@ -55,13 +55,14 @@ class TestUtcDateTime:
         assert result is not None
         assert result.tzinfo is UTC
 
-    def test_orm_round_trip(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite:///:memory:"))
+    async def test_orm_round_trip(self) -> None:
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
         try:
-            Base.metadata.create_all(manager.engine)
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
             naive = datetime(2024, 5, 6, 7, 8, 9, tzinfo=UTC).replace(tzinfo=None)
             shifted = datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone(timedelta(hours=8)))
-            with manager.session_scope() as session:
+            async with manager.session_factory.begin() as session:
                 session.add_all(
                     [
                         SampleTimestampEntity(id=1, occurred_at=None),
@@ -69,10 +70,10 @@ class TestUtcDateTime:
                         SampleTimestampEntity(id=3, occurred_at=shifted),
                     ]
                 )
-            with manager.session_scope() as session:
-                none_row = session.get(SampleTimestampEntity, 1)
-                naive_row = session.get(SampleTimestampEntity, 2)
-                shifted_row = session.get(SampleTimestampEntity, 3)
+            async with manager.session_factory() as session:
+                none_row = await session.get(SampleTimestampEntity, 1)
+                naive_row = await session.get(SampleTimestampEntity, 2)
+                shifted_row = await session.get(SampleTimestampEntity, 3)
                 assert none_row is not None
                 assert naive_row is not None
                 assert shifted_row is not None
@@ -84,4 +85,4 @@ class TestUtcDateTime:
                 assert shifted_row.occurred_at is not None
                 assert shifted_row.occurred_at.tzinfo is UTC
         finally:
-            manager.dispose()
+            await manager.dispose()

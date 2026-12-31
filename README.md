@@ -9,7 +9,7 @@
 ## 功能
 
 - **接口转发与负载均衡**
-  - 使用 `httpx` 原生流式透传 `/v1/responses`（及常规对话接口），不在中间层用 SDK 反序列化重建 SSE 报文。
+  - 使用 `httpx2` 原生流式透传 `/v1/responses`（及常规对话接口）。
   - 按各 Key 的剩余配额与当前并发数分配请求。
   - 首包返回前若上游返回 `429`，立即将该 Key 置入冷却（读取 `Retry-After` 或按退避时间恢复），自动切到池内其他可用 Key 重试。
   - 携带 `previous_response_id` 的多轮请求，通过内存 TTL 缓存（`cachetools`）固定路由回原 Key，避免跨号访问报 `404`。
@@ -30,8 +30,8 @@
 
 ## 技术栈
 
-- **后端**：Python 3.15、FastAPI、Uvicorn、httpx (HTTP/2)、websockets
-- **存储与迁移**：SQLite（WAL 模式）、同步 SQLAlchemy、Alembic
+- **后端**：Python 3.15、FastAPI、Uvicorn、HTTPX2（HTTP/2）、websockets
+- **存储与迁移**：SQLite（WAL 模式）、异步 SQLAlchemy（aiosqlite）
 - **前端**：React、HeroUI
 - **桌面打包**：Python WebView 容器 + 系统托盘常驻
 
