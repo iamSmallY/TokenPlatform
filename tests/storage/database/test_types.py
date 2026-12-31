@@ -6,6 +6,7 @@ from sqlalchemy.dialects import sqlite
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column
 
+from tokenplatform.core.paths import AppPaths
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database.base import Base
 from tokenplatform.storage.database.types import UtcDateTime
@@ -56,7 +57,7 @@ class TestUtcDateTime:
         assert result.tzinfo is UTC
 
     async def test_orm_round_trip(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
         try:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)

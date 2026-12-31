@@ -1,231 +1,263 @@
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from loguru import logger
-from platformdirs import user_log_dir
 
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.context import TraceContext
-from tokenplatform.core.log.manager import LogPathResolver
+from tokenplatform.core.paths import AppPaths
+
+if TYPE_CHECKING:
+    from loguru import Message
 
 
-class FixedUserLogDirectory:
-    def __init__(self, base: Path) -> None:
-        self._base = base
+class MessageCollector:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
 
-    def __call__(self, appname: str, appauthor: bool | str | None = None) -> str:
-        return (self._base / appname).as_posix()
-
-
-class TestLogPathResolver:
-    def test_development_default_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = LogPathResolver()
-        expected_dir = Path(__file__).resolve().parents[3] / "logs"
-        assert resolver.is_packaged is False
-        assert resolver.log_dir == expected_dir
-        assert resolver.log_path == expected_dir / "tokenplatform.log"
-
-    def test_development_custom_project_root(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
-        assert resolver.is_packaged is False
-        assert resolver.log_dir == tmp_path / "logs"
-        assert resolver.log_path == tmp_path / "logs" / "tokenplatform.log"
-
-    def test_development_custom_filename(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.delattr(sys, "frozen", raising=False)
-        resolver = LogPathResolver(LogConfig(project_root=tmp_path, filename="worker.log"))
-        assert resolver.log_dir == tmp_path / "logs"
-        assert resolver.log_path == tmp_path / "logs" / "worker.log"
-
-    def test_packaged_default_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sys, "frozen", True, raising=False)
-        resolver = LogPathResolver()
-        expected_dir = Path(user_log_dir("TokenPlatform", appauthor=False))
-        assert resolver.is_packaged is True
-        assert resolver.log_dir == expected_dir
-        assert resolver.log_path == expected_dir / "tokenplatform.log"
-
-    def test_packaged_custom_app_name_and_filename(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-        monkeypatch.setattr(sys, "frozen", True, raising=False)
-        monkeypatch.setattr("tokenplatform.core.log.manager.user_log_dir", FixedUserLogDirectory(tmp_path))
-        resolver = LogPathResolver(LogConfig(app_name="CustomApp", filename="custom.log"))
-        assert resolver.is_packaged is True
-        assert resolver.log_dir == tmp_path / "CustomApp"
-        assert resolver.log_path == tmp_path / "CustomApp" / "custom.log"
+    def __call__(self, message: Message) -> None:
+        self.messages.append(str(message))
 
 
-class TestLogManagerConstants:
-    def test_rotation_constants(self) -> None:
-        assert LogManager.ROTATION == "10 MB"
-        assert LogManager.RETENTION == 10
-        assert LogManager.LOG_FORMAT == (
-            "{time:YYYY-MM-DD HH:mm:ss.SSS} | {level:<8} | {extra[trace_id]} | {name}:{function}:{line} | {message}"
-        )
+class TraceRecorder:
+    def __init__(self) -> None:
+        self.records: list[tuple[str, str]] = []
+
+    def __call__(self, message: Message) -> None:
+        record = message.record
+        self.records.append((str(record["message"]), str(record["extra"]["trace_id"])))
 
 
-class TestLogManager:
-    def test_properties(self, tmp_path: Path) -> None:
-        resolver = LogPathResolver(LogConfig(project_root=tmp_path, filename="custom.log"))
-        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
-        assert manager.path_resolver is resolver
+class FailingRequest:
+    def __init__(self, local_value: str) -> None:
+        self._local_value = local_value
+
+    def __call__(self) -> None:
+        local_value = self._local_value
+        assert local_value
+        raise RuntimeError("upstream request failed")
+
+
+class TestLogManagerLifecycle:
+    def test_properties_use_app_paths_and_config_filename(self, tmp_path: Path) -> None:
+        manager = LogManager(LogConfig(filename="custom.log", console=False), paths=AppPaths(project_root=tmp_path))
         assert manager.log_path == tmp_path / "logs" / "custom.log"
+        manager.close()
 
-    def test_setup_creates_directory_and_writes_formatted_logs(self, tmp_path: Path) -> None:
-        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
-        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
-        try:
-            manager.setup()
-            assert resolver.log_dir.is_dir()
-            assert manager.log_path.exists()
-            assert len(manager._sink_ids) == 1
+    def test_global_logger_records_default_scoped_nested_and_restored_traces(self, tmp_path: Path) -> None:
+        recorder = TraceRecorder()
+        paths = AppPaths(project_root=tmp_path)
+        with LogManager(LogConfig(console=False), paths=paths) as manager:
+            logger.add(recorder, level="DEBUG")
             logger.info("default message")
-            with TraceContext.scope("outer"):
+            with TraceContext.scope() as outer_trace_id:
                 logger.info("outer message")
-                with TraceContext.scope("inner"):
+                with TraceContext.scope() as inner_trace_id:
                     logger.info("inner message")
                 logger.info("outer resumed message")
             logger.info("restored message")
             logger.debug("hidden message")
-        finally:
-            manager.close()
         content = manager.log_path.read_text(encoding="utf-8")
         lines = content.splitlines()
-        assert len(lines) == 5
         assert "hidden message" not in content
-        parts_list = [line.split(" | ") for line in lines]
-        assert [parts[2] for parts in parts_list] == ["-", "outer", "inner", "outer", "-"]
-        assert [parts[4] for parts in parts_list] == [
+        for message in (
             "default message",
             "outer message",
             "inner message",
             "outer resumed message",
             "restored message",
-        ]
-        default_parts = parts_list[0]
-        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}", default_parts[0])
-        assert default_parts[1].strip() == "INFO"
-        location = default_parts[3].split(":")
-        assert len(location) == 3
-        assert location[1] == "test_setup_creates_directory_and_writes_formatted_logs"
-        assert parts_list[1][1].strip() == "INFO"
-        assert parts_list[4][1].strip() == "INFO"
+        ):
+            assert content.count(message) == 1
+        assert ("default message", TraceContext.DEFAULT_TRACE_ID) in recorder.records
+        assert ("outer message", outer_trace_id) in recorder.records
+        assert ("inner message", inner_trace_id) in recorder.records
+        assert ("outer resumed message", outer_trace_id) in recorder.records
+        assert ("restored message", TraceContext.DEFAULT_TRACE_ID) in recorder.records
+        assert outer_trace_id in next(line for line in lines if "outer message" in line)
+        assert inner_trace_id in next(line for line in lines if "inner message" in line)
+        assert outer_trace_id in next(line for line in lines if "outer resumed message" in line)
 
-    def test_repeated_setup_is_idempotent(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
-        try:
+    def test_explicit_set_reset_and_bound_trace_id_take_precedence(self, tmp_path: Path) -> None:
+        recorder = TraceRecorder()
+        paths = AppPaths(project_root=tmp_path)
+        with LogManager(LogConfig(console=False), paths=paths) as manager:
+            logger.add(recorder, level="DEBUG")
+            token = TraceContext.set("  trace-explicit-123  ")
+            try:
+                logger.info("explicit message")
+            finally:
+                TraceContext.reset(token)
+            logger.info("reset message")
+            with TraceContext.scope() as context_trace_id:
+                logger.bind(trace_id="trace-bound-override").info("bound override message")
+                logger.bind(trace_id=None).info("bound none message")
+                logger.info("context message")
+            logger.bind(trace_id="trace-bound-outer").info("bound outer message")
+        content = manager.log_path.read_text(encoding="utf-8")
+        assert ("explicit message", "trace-explicit-123") in recorder.records
+        assert ("reset message", TraceContext.DEFAULT_TRACE_ID) in recorder.records
+        assert ("bound override message", "trace-bound-override") in recorder.records
+        assert ("bound none message", context_trace_id) in recorder.records
+        assert ("context message", context_trace_id) in recorder.records
+        assert ("bound outer message", "trace-bound-outer") in recorder.records
+        lines = content.splitlines()
+        assert "trace-explicit-123" in next(line for line in lines if "explicit message" in line)
+        assert "trace-bound-override" in next(line for line in lines if "bound override message" in line)
+        assert "trace-bound-outer" in next(line for line in lines if "bound outer message" in line)
+
+    def test_repeated_setup_is_idempotent_and_console_is_not_duplicated(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        with LogManager(LogConfig(console=True), paths=AppPaths(project_root=tmp_path)) as manager:
             manager.setup()
-            assert len(manager._sink_ids) == 2
             logger.info("first message")
             manager.setup()
-            assert len(manager._sink_ids) == 2
             logger.info("second message")
-        finally:
-            manager.close()
         content = manager.log_path.read_text(encoding="utf-8")
+        captured_err = capsys.readouterr().err
         assert content.count("first message") == 1
         assert content.count("second message") == 1
-        captured = capsys.readouterr()
-        assert captured.err.count("first message") == 1
-        assert captured.err.count("second message") == 1
+        assert captured_err.count("first message") == 1
+        assert captured_err.count("second message") == 1
 
     def test_console_writes_to_stderr(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
-        try:
-            manager.setup()
-            with TraceContext.scope("trace-console"):
-                logger.info("console message")
-            captured = capsys.readouterr()
-        finally:
-            manager.close()
-        assert "console message" in captured.err
-        assert "trace-console" in captured.err
+        with (
+            LogManager(LogConfig(console=True), paths=AppPaths(project_root=tmp_path)) as manager,
+            TraceContext.scope() as console_trace_id,
+        ):
+            logger.info("console message")
+        content = manager.log_path.read_text(encoding="utf-8")
+        captured_err = capsys.readouterr().err
+        assert "console message" in content
+        assert console_trace_id in content
+        assert captured_err.count("console message") == 1
+        assert console_trace_id in captured_err
 
     def test_console_disabled_writes_only_to_file(
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
-        try:
-            manager.setup()
-            assert len(manager._sink_ids) == 1
+        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
             logger.info("file only message")
-        finally:
-            manager.close()
-        captured = capsys.readouterr()
-        assert "file only message" not in captured.err
-        assert "file only message" in manager.log_path.read_text(encoding="utf-8")
+            logger.debug("disabled console debug")
+        content = manager.log_path.read_text(encoding="utf-8")
+        captured_err = capsys.readouterr().err
+        assert "file only message" in content
+        assert "disabled console debug" not in content
+        assert captured_err == ""
 
-    def test_context_manager_lifecycle(self, tmp_path: Path) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
+    def test_context_manager_closes_and_reopens_without_duplicates(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        paths = AppPaths(project_root=tmp_path)
+        manager = LogManager(LogConfig(console=True), paths=paths)
+        manager.close()
         with manager as entered:
             assert entered is manager
-            assert len(manager._sink_ids) == 1
-            with TraceContext.scope("trace-context"):
+            with TraceContext.scope() as context_trace_id:
                 logger.warning("context message")
-        assert manager._sink_ids == []
-        content = manager.log_path.read_text(encoding="utf-8")
-        assert "trace-context" in content
-        assert "context message" in content
         logger.info("after close message")
-        assert "after close message" not in manager.log_path.read_text(encoding="utf-8")
-
-    def test_scope_restores_log_context_after_exception(self, tmp_path: Path) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=False))
-        try:
-            manager.setup()
-            with pytest.raises(RuntimeError, match="boom"), TraceContext.scope("trace-boom"):
-                raise RuntimeError("boom")
-            logger.info("after exception")
-        finally:
-            manager.close()
-        assert TraceContext.current() == "-"
-        lines = manager.log_path.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 1
-        parts = lines[0].split(" | ")
-        assert parts[2] == "-"
-        assert parts[4] == "after exception"
-
-    def test_close_is_idempotent(self, tmp_path: Path) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
-        manager.close()
         manager.setup()
-        assert len(manager._sink_ids) == 2
+        with TraceContext.scope():
+            logger.info("reopened message")
         manager.close()
         manager.close()
-        assert manager._sink_ids == []
+        content = manager.log_path.read_text(encoding="utf-8")
+        captured_err = capsys.readouterr().err
+        assert content.count("context message") == 1
+        assert content.count("reopened message") == 1
+        assert "after close message" not in content
+        assert context_trace_id in next(line for line in content.splitlines() if "context message" in line)
+        assert captured_err.count("context message") == 1
+        assert captured_err.count("reopened message") == 1
+        assert "after close message" not in captured_err
 
-    def test_close_tolerates_already_removed_sinks(self, tmp_path: Path) -> None:
-        manager = LogManager(LogConfig(project_root=tmp_path, console=True))
-        manager.setup()
-        logger.remove()
-        manager.close()
-        assert manager._sink_ids == []
+    def test_manager_owns_global_sinks_and_stops_logging_after_close(self, tmp_path: Path) -> None:
+        paths = AppPaths(project_root=tmp_path)
+        pre_startup_collector = MessageCollector()
+        logger.add(pre_startup_collector, level="DEBUG", format="{message} | {extra}")
+        with LogManager(LogConfig(console=False), paths=paths) as manager:
+            post_startup_collector = MessageCollector()
+            logger.add(post_startup_collector, level="DEBUG", format="{message} | {extra}")
+            with TraceContext.scope() as trace_id:
+                logger.bind(request_id="request-123").info("managed sink message")
+            logger.info("pre-startup sink ignored message")
+            output_before_close = "\n".join(post_startup_collector.messages)
+            assert pre_startup_collector.messages == []
+            assert "managed sink message" in output_before_close
+            assert "request-123" in output_before_close
+            assert trace_id in output_before_close
+        content_before_close = manager.log_path.read_text(encoding="utf-8")
+        logger.info("after manager close message")
+        content_after_close = manager.log_path.read_text(encoding="utf-8")
+        assert content_after_close == content_before_close
+        assert "after manager close message" not in content_after_close
+        assert "\n".join(post_startup_collector.messages) == output_before_close
+        assert pre_startup_collector.messages == []
 
-    def test_rotation_and_retention_prune_old_files(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_console_when_stderr_is_none_still_writes_to_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(sys, "stderr", None)
+        with LogManager(LogConfig(console=True), paths=AppPaths(project_root=tmp_path)) as manager:
+            logger.info("stderr none message")
+        content = manager.log_path.read_text(encoding="utf-8")
+        assert "stderr none message" in content
+
+    def test_exception_traceback_is_logged_with_native_details(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        local_value = "local-only-value-789"
+        failing = FailingRequest(local_value)
+        with LogManager(LogConfig(console=True), paths=AppPaths(project_root=tmp_path)) as manager:
+            try:
+                failing()
+            except RuntimeError:
+                logger.exception("request failed")
+        content = manager.log_path.read_text(encoding="utf-8")
+        captured_err = capsys.readouterr().err
+        for output in (content, captured_err):
+            assert "RuntimeError" in output
+            assert "request failed" in output
+            assert "upstream request failed" in output
+            assert "Traceback (most recent call last)" in output
+            assert local_value not in output
+
+    def test_rotation_and_retention_prune_old_files(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
         monkeypatch.setattr(LogManager, "ROTATION", 256)
         monkeypatch.setattr(LogManager, "RETENTION", 3)
-        resolver = LogPathResolver(LogConfig(project_root=tmp_path))
-        manager = LogManager(LogConfig(console=False), path_resolver=resolver)
-        try:
-            manager.setup()
-            with TraceContext.scope("trace-rotation"):
-                for index in range(60):
-                    logger.info("rotation message number {:03d} with padding padding padding", index)
-        finally:
-            manager.close()
-        paths = list(resolver.log_dir.iterdir())
-        names = sorted(path.name for path in paths)
-        rotated_names = [name for name in names if name != "tokenplatform.log" and name.endswith(".log")]
-        assert "tokenplatform.log" in names
+        paths = AppPaths(project_root=tmp_path)
+        with (
+            LogManager(LogConfig(console=False), paths=paths) as manager,
+            TraceContext.scope() as rotation_trace_id,
+        ):
+            for index in range(60):
+                logger.info("rotation message number {:03d} with padding padding padding", index)
+        files = list(paths.log_dir.iterdir())
+        names = sorted(path.name for path in files)
+        rotated_names = [name for name in names if name != manager.log_path.name and name.endswith(".log")]
+        assert manager.log_path.name in names
         assert len(rotated_names) == 3
         assert len(names) == 4
-        retained_content = "".join(path.read_text(encoding="utf-8") for path in paths)
+        retained_content = "".join(path.read_text(encoding="utf-8") for path in files)
         assert "rotation message number 000" not in retained_content
-        assert "rotation message number 059" in manager.log_path.read_text(encoding="utf-8")
+        active_content = manager.log_path.read_text(encoding="utf-8")
+        assert "rotation message number 059" in active_content
+        assert rotation_trace_id in active_content

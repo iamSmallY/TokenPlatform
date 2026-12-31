@@ -3,15 +3,17 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from contextvars import ContextVar, Token
 from types import TracebackType
-from typing import ClassVar, override
+from typing import TYPE_CHECKING, ClassVar, override
 from uuid import uuid7
 
-from loguru import logger
+if TYPE_CHECKING:
+    from loguru import Record
 
 
 class TraceContext:
     DEFAULT_TRACE_ID: ClassVar[str] = "-"
-    _trace_id_var: ClassVar[ContextVar[str]] = ContextVar("trace_id", default=DEFAULT_TRACE_ID)
+    _TRACE_ID_KEY: ClassVar[str] = "trace_id"
+    _trace_id_var: ClassVar[ContextVar[str]] = ContextVar(_TRACE_ID_KEY, default=DEFAULT_TRACE_ID)
 
     @classmethod
     def current(cls) -> str:
@@ -33,17 +35,20 @@ class TraceContext:
         cls._trace_id_var.reset(token)
 
     @classmethod
-    def scope(cls, trace_id: str | None = None) -> TraceScope:
-        return TraceScope(trace_id)
+    def scope(cls) -> TraceScope:
+        return TraceScope()
+
+    def __call__(self, record: Record) -> None:
+        extra = record["extra"]
+        if extra.get(self._TRACE_ID_KEY) is None:
+            extra[self._TRACE_ID_KEY] = TraceContext.current()
 
 
 class TraceScope(AbstractContextManager[str]):
     _token: Token[str]
-    _contextualizer: AbstractContextManager[None]
 
-    def __init__(self, trace_id: str | None = None) -> None:
-        normalized = trace_id.strip() if trace_id is not None else ""
-        self._trace_id = normalized if normalized else TraceContext.generate()
+    def __init__(self) -> None:
+        self._trace_id = TraceContext.generate()
 
     @property
     def trace_id(self) -> str:
@@ -52,8 +57,6 @@ class TraceScope(AbstractContextManager[str]):
     @override
     def __enter__(self) -> str:
         self._token = TraceContext.set(self._trace_id)
-        self._contextualizer = logger.contextualize(trace_id=self._trace_id)
-        self._contextualizer.__enter__()
         return self._trace_id
 
     @override
@@ -63,5 +66,4 @@ class TraceScope(AbstractContextManager[str]):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        self._contextualizer.__exit__(exc_type, exc_val, exc_tb)
         TraceContext.reset(self._token)

@@ -5,22 +5,15 @@ from collections.abc import AsyncIterable
 from dishka import Scope, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from tokenplatform.core.paths import AppPaths
 from tokenplatform.di.providers.base import ConfiguredProvider
-from tokenplatform.storage.database.engine import (
-    DatabaseConfig,
-    DatabaseManager,
-    DatabasePathResolver,
-)
+from tokenplatform.storage.database.engine import DatabaseConfig, DatabaseManager
 
 
 class StorageProvider(ConfiguredProvider[DatabaseConfig]):
     @provide
-    def provide_database_path_resolver(self) -> DatabasePathResolver:
-        return DatabasePathResolver(self._config)
-
-    @provide
-    async def provide_database_manager(self, path_resolver: DatabasePathResolver) -> AsyncIterable[DatabaseManager]:
-        manager = DatabaseManager(self._config, path_resolver=path_resolver)
+    async def provide_database_manager(self, paths: AppPaths) -> AsyncIterable[DatabaseManager]:
+        manager = DatabaseManager(self._config, paths=paths)
         try:
             yield manager
         finally:

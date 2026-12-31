@@ -8,6 +8,7 @@ from dishka.integrations.fastapi import FastapiProvider, setup_dishka
 from fastapi import FastAPI
 
 from tokenplatform.core.log import LogConfig
+from tokenplatform.core.paths import AppPaths
 from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
 from tokenplatform.storage.database import DatabaseConfig
@@ -17,6 +18,7 @@ from tokenplatform.storage.database import DatabaseConfig
 class ContainerConfig:
     log: LogConfig = field(default_factory=LogConfig)
     database: DatabaseConfig = field(default_factory=DatabaseConfig)
+    paths: AppPaths = field(default_factory=AppPaths)
 
 
 class ContainerFactory:
@@ -39,7 +41,10 @@ class ContainerFactory:
         return tuple(providers)
 
     def create_async_container(self, *, include_fastapi: bool = False) -> AsyncContainer:
-        return make_async_container(*self.build_providers(include_fastapi=include_fastapi))
+        return make_async_container(
+            *self.build_providers(include_fastapi=include_fastapi),
+            context={AppPaths: self._config.paths},
+        )
 
     def setup_fastapi(self, app: FastAPI) -> AsyncContainer:
         container = self.create_async_container(include_fastapi=True)

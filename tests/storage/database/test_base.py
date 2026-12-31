@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from tokenplatform.core.paths import AppPaths
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database.base import NAMING_CONVENTION, Audited, Base
 from tokenplatform.storage.database.types import UtcDateTime
@@ -33,7 +34,7 @@ class TestTypeAnnotationMap:
         assert isinstance(SampleAnnotationEntity.__table__.c.occurred_at.type, UtcDateTime)
 
     async def test_datetime_round_trip_preserves_utc(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
         try:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
@@ -59,7 +60,7 @@ class TestAudited:
         assert [column.name for column in SampleAuditEntity.__mapper__.primary_key] == ["id"]
 
     async def test_insert_populates_id_and_timestamps(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
         try:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
@@ -77,7 +78,7 @@ class TestAudited:
             await manager.dispose()
 
     async def test_orm_update_refreshes_updated_at(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"))
+        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
         try:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
