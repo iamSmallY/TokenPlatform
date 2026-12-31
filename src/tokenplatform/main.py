@@ -5,6 +5,7 @@ import asyncio
 from dishka import Provider, Scope, provide
 from loguru import logger
 
+from tokenplatform.core.instance import InstanceLock
 from tokenplatform.core.log import LogManager
 from tokenplatform.di import ContainerConfig, ContainerFactory
 from tokenplatform.storage.database import DatabaseManager, DatabaseMigrator
@@ -28,13 +29,14 @@ class Application:
 
     @classmethod
     async def launch(cls, config: ContainerConfig) -> None:
-        factory = ContainerFactory(config=config, extra_providers=[ApplicationProvider()])
-        container = factory.create_async_container()
-        try:
-            application = await container.get(cls)
-            await application.run()
-        finally:
-            await container.close()
+        with InstanceLock(config.paths):
+            factory = ContainerFactory(config=config, extra_providers=[ApplicationProvider()])
+            container = factory.create_async_container()
+            try:
+                application = await container.get(cls)
+                await application.run()
+            finally:
+                await container.close()
 
 
 class ApplicationProvider(Provider):

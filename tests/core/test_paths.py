@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from platformdirs import user_data_dir, user_log_dir
+from pytest_mock import MockerFixture
 
 import tokenplatform
 from tokenplatform.core import AppPaths
@@ -136,3 +137,26 @@ class TestAppPaths:
         assert project_root not in paths.log_dir.parents
         assert not (project_root / "data").exists()
         assert not (project_root / "logs").exists()
+
+    def test_instance_lock_path_uses_project_root_and_frozen_user_directory(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mocker: MockerFixture,
+    ) -> None:
+        user_data_root = tmp_path / "user-data"
+        mocker.patch("tokenplatform.core.paths.user_data_dir", return_value=str(user_data_root))
+        first_paths = AppPaths(project_root=tmp_path / "first", app_name="Worker")
+        second_paths = AppPaths(project_root=tmp_path / "second", app_name="Worker")
+        first_lock_path = first_paths.instance_lock_path
+        second_lock_path = second_paths.instance_lock_path
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        frozen_lock_path = AppPaths(app_name="Worker").instance_lock_path
+
+        assert first_lock_path == tmp_path / "first" / "instance.lock"
+        assert second_lock_path == tmp_path / "second" / "instance.lock"
+        assert first_lock_path != second_lock_path
+        assert frozen_lock_path == user_data_root / "instance.lock"
+        assert not (tmp_path / "first").exists()
+        assert not (tmp_path / "second").exists()
+        assert not user_data_root.exists()

@@ -12,10 +12,13 @@ requires-python = ">=3.15"
 dependencies = [
     "alembic>=1.20.1",
     "cachetools>=8.0.5",
+    "cryptography>=51.0.1",
     "dishka>=1.10.1",
     "fastapi>=0.170.5",
+    "filelock>=4.7.0",
     "genai-prices>=0.4.2",
     "httpx2[http2]>=2.18.4",
+    "keyring>=25.7.0",
     "loguru>=0.8.0",
     "platformdirs>=4.16.0",
     "pydantic-settings>=2.16.4",

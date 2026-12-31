@@ -4,6 +4,7 @@
 # Local runtime data
 /data/
 /logs/
+/instance.lock
 
 # Python bytecode and caches
 __pycache__/

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import os
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,11 +12,13 @@ from dishka import AsyncContainer, Provider, Scope, provide
 from dishka.integrations.fastapi import FromDishka, inject
 from fastapi import FastAPI
 from loguru import logger
+from pytest_mock import MockerFixture
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
+from tokenplatform.core.security import SecretCipher
 from tokenplatform.di import ContainerConfig, ContainerFactory
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 
@@ -287,5 +291,27 @@ class TestContainerFactory:
             assert endpoints.sessions[1] is not endpoints.sessions[2]
             for session in endpoints.sessions:
                 assert session.in_transaction() is False
+        finally:
+            await container.close()
+
+    async def test_security_services_resolve_with_stored_master_key(
+        self,
+        tmp_path: Path,
+        mocker: MockerFixture,
+    ) -> None:
+        stored_key = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+        keyring_backend = mocker.patch("keyring.get_keyring").return_value
+        keyring_backend.get_password.return_value = stored_key
+        paths = AppPaths(project_root=tmp_path, app_name="Worker")
+        config = ContainerConfig(paths=paths)
+        factory = ContainerFactory(config=config)
+        container = factory.create_async_container()
+        try:
+            cipher = await container.get(SecretCipher)
+            expected_cipher = SecretCipher(base64.urlsafe_b64decode(stored_key))
+            encrypted = expected_cipher.encrypt("container-round-trip", associated_data="container-round-trip")
+            assert cipher.decrypt(encrypted, associated_data="container-round-trip") == "container-round-trip"
+            keyring_backend.get_password.assert_called_with("Worker", "master-key")
+            keyring_backend.set_password.assert_not_called()
         finally:
             await container.close()

@@ -38,6 +38,12 @@ class AppPaths:
             return Path(user_log_dir(self.app_name, appauthor=False))
         return self.project_root / "logs"
 
+    @property
+    def instance_lock_path(self) -> Path:
+        if self.project_root is None:
+            return self.data_dir / "instance.lock"
+        return self.project_root / "instance.lock"
+
     @staticmethod
     def source_root() -> Path | None:
         if bool(getattr(sys, "frozen", False)):
