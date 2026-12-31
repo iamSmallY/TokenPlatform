@@ -4,8 +4,8 @@ from collections.abc import Iterable
 
 from dishka import provide
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
-from tokenplatform.core.paths import AppPaths
 from tokenplatform.di.providers.base import ConfiguredProvider
 
 

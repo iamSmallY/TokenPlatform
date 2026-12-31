@@ -3,15 +3,17 @@ from __future__ import annotations
 import logging
 import sys
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.pool import ConnectionPoolEntry
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core import paths as paths_module
-from tokenplatform.core.paths import AppPaths
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database import engine as database_engine
 from tokenplatform.storage.database.engine import SqliteEngineConfigurator
@@ -50,6 +52,29 @@ class CreateAsyncEngineRecorder:
         return self._engine
 
 
+class RecordingCursor:
+    def __init__(self, statements: list[str]) -> None:
+        self._statements = statements
+        self.closed = False
+
+    def execute(self, statement: str) -> None:
+        self._statements.append(statement)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class RecordingConnection:
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+        self.cursors: list[RecordingCursor] = []
+
+    def cursor(self) -> RecordingCursor:
+        cursor = RecordingCursor(self.statements)
+        self.cursors.append(cursor)
+        return cursor
+
+
 class LogRecordCollector(logging.Handler):
     def __init__(self) -> None:
         super().__init__()
@@ -79,54 +104,58 @@ class TestSqliteEngineConfigurator:
         SqliteEngineConfigurator.ensure_directory(make_url("sqlite+aiosqlite:///file:shared?mode=memory&uri=true"))
         assert list(tmp_path.iterdir()) == []
 
+    def test_busy_timeout_pragma_executes_first(self) -> None:
+        connection = RecordingConnection()
+        configurator = SqliteEngineConfigurator(busy_timeout_ms=2500)
+
+        configurator(cast(DBAPIConnection, connection), cast(ConnectionPoolEntry, object()))
+
+        assert connection.statements == [
+            "PRAGMA busy_timeout=2500",
+            "PRAGMA journal_mode=WAL",
+            "PRAGMA foreign_keys=ON",
+            "PRAGMA synchronous=NORMAL",
+        ]
+        assert connection.cursors[0].closed is True
+
 
 class TestDatabaseManager:
     async def test_default_url_uses_project_paths(self, tmp_path: Path) -> None:
         paths = AppPaths(project_root=tmp_path)
         expected_path = tmp_path / "data" / "resolved.db"
-        manager = DatabaseManager(DatabaseConfig(filename="resolved.db"), paths=paths)
-        try:
+        async with DatabaseManager(DatabaseConfig(filename="resolved.db"), paths=paths) as manager:
             assert manager.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
             assert expected_path.parent.is_dir()
             assert await manager.check_connection() is True
             assert expected_path.exists()
-        finally:
-            await manager.dispose()
 
     async def test_default_url_uses_packaged_paths(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sys, "frozen", True, raising=False)
         monkeypatch.setattr(paths_module, "user_data_dir", FixedUserDataDirectory(tmp_path))
         paths = AppPaths(app_name="CustomApp")
         expected_path = tmp_path / "CustomApp" / "packaged.db"
-        manager = DatabaseManager(DatabaseConfig(filename="packaged.db"), paths=paths)
-        try:
+        async with DatabaseManager(DatabaseConfig(filename="packaged.db"), paths=paths) as manager:
             assert manager.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
             assert await manager.check_connection() is True
             assert expected_path.exists()
-        finally:
-            await manager.dispose()
 
     async def test_explicit_url_overrides_paths_and_skips_data_directory(self, tmp_path: Path) -> None:
         explicit_url = "sqlite+aiosqlite:///:memory:"
-        manager = DatabaseManager(
+        async with DatabaseManager(
             DatabaseConfig(url=explicit_url),
             paths=AppPaths(project_root=tmp_path),
-        )
-        try:
+        ) as manager:
             assert manager.url == explicit_url
             assert await manager.check_connection() is True
             assert not (tmp_path / "data").exists()
-        finally:
-            await manager.dispose()
 
     async def test_file_backed_sqlite(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nested" / "data" / "test.db"
         explicit_url = f"sqlite+aiosqlite:///{db_path.as_posix()}"
-        manager = DatabaseManager(
+        async with DatabaseManager(
             DatabaseConfig(url=explicit_url, busy_timeout_ms=2500),
             AppPaths(project_root=tmp_path),
-        )
-        try:
+        ) as manager:
             assert manager.url == explicit_url
             assert db_path.parent.is_dir()
             assert await manager.check_connection() is True
@@ -151,15 +180,12 @@ class TestDatabaseManager:
                 assert result.scalar_one() == 1
             async with manager.session_factory() as session:
                 assert await session.scalar(text("SELECT COUNT(*) FROM sample_items")) == 1
-        finally:
-            await manager.dispose()
         assert await manager.check_connection() is True
         await manager.dispose()
 
     async def test_memory_sqlite(self) -> None:
         explicit_url = "sqlite+aiosqlite:///:memory:"
-        manager = DatabaseManager(DatabaseConfig(url=explicit_url), AppPaths())
-        try:
+        async with DatabaseManager(DatabaseConfig(url=explicit_url), AppPaths()) as manager:
             assert manager.url == explicit_url
             assert await manager.check_connection() is True
             async with manager.session_factory.begin() as session:
@@ -168,8 +194,6 @@ class TestDatabaseManager:
             async with manager.session_factory() as session:
                 result = await session.execute(text("SELECT id FROM memory_items"))
                 assert result.scalar_one() == 42
-        finally:
-            await manager.dispose()
 
     async def _insert_then_fail(self, manager: DatabaseManager) -> None:
         async with manager.session_factory.begin() as session:
@@ -177,8 +201,7 @@ class TestDatabaseManager:
             raise RuntimeError("force rollback")
 
     async def test_async_transaction_commit_and_rollback(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
-        try:
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
             async with manager.engine.begin() as connection:
                 await connection.execute(text("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY, name TEXT)"))
             async with manager.session_factory.begin() as session:
@@ -188,39 +211,30 @@ class TestDatabaseManager:
             async with manager.session_factory() as session:
                 result = await session.execute(text("SELECT id FROM transaction_items ORDER BY id"))
                 assert result.scalars().all() == [1]
-        finally:
-            await manager.dispose()
 
     async def test_check_connection_failure(self, tmp_path: Path) -> None:
-        manager = DatabaseManager(
+        async with DatabaseManager(
             DatabaseConfig(url=f"sqlite+aiosqlite:///{tmp_path.as_posix()}"),
             AppPaths(project_root=tmp_path),
-        )
-        try:
+        ) as manager:
             assert await manager.check_connection() is False
-        finally:
-            await manager.dispose()
 
     async def test_session_factory_creates_working_sessions(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
-        try:
-            async with manager.session_factory() as session:
-                result = await session.execute(text("SELECT 1"))
-                assert result.scalar_one() == 1
-        finally:
-            await manager.dispose()
+        async with (
+            DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager,
+            manager.session_factory() as session,
+        ):
+            result = await session.execute(text("SELECT 1"))
+            assert result.scalar_one() == 1
 
     async def test_sqlite_url_without_database_creates_no_directories(self, tmp_path: Path) -> None:
-        manager = DatabaseManager(
+        async with DatabaseManager(
             DatabaseConfig(url="sqlite+aiosqlite://"),
             paths=AppPaths(project_root=tmp_path),
-        )
-        try:
+        ) as manager:
             assert manager.url == "sqlite+aiosqlite://"
             assert await manager.check_connection() is True
             assert not (tmp_path / "data").exists()
-        finally:
-            await manager.dispose()
 
     async def test_echo_logging_hides_bound_parameters(self) -> None:
         engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
@@ -228,15 +242,16 @@ class TestDatabaseManager:
         previous_level = engine_logger.level
         engine_logger.addHandler(collector)
         engine_logger.setLevel(logging.INFO)
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:", echo=True), AppPaths())
         try:
-            async with manager.engine.connect() as connection:
+            async with (
+                DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:", echo=True), AppPaths()) as manager,
+                manager.engine.connect() as connection,
+            ):
                 await connection.execute(
                     text("SELECT :secret_value AS value"),
                     {"secret_value": "classified-token"},
                 )
         finally:
-            await manager.dispose()
             engine_logger.removeHandler(collector)
             engine_logger.setLevel(previous_level)
         assert any("SELECT" in message for message in collector.messages)
@@ -249,17 +264,14 @@ class TestDatabaseManager:
         recorder = CreateAsyncEngineRecorder(stub_engine)
         monkeypatch.setattr(database_engine, "create_async_engine", recorder)
         explicit_url = "postgresql+asyncpg://user@localhost/tokenplatform"
-        manager = DatabaseManager(
+        async with DatabaseManager(
             DatabaseConfig(url=explicit_url, echo=True, pool_pre_ping=False),
             paths=AppPaths(project_root=tmp_path),
-        )
-        try:
+        ) as manager:
             assert manager.url == explicit_url
             assert recorder.url is not None
             assert recorder.url.get_backend_name() == "postgresql"
             assert recorder.url.get_driver_name() == "asyncpg"
             assert recorder.options == {"echo": True, "pool_pre_ping": False, "hide_parameters": True}
             assert not (tmp_path / "data").exists()
-        finally:
-            await manager.dispose()
         assert stub_engine.disposed is True

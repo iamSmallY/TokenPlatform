@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from tokenplatform.core.paths import AppPaths
+from tokenplatform.core import AppPaths
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 from tokenplatform.storage.database.base import NAMING_CONVENTION, Audited, Base
 from tokenplatform.storage.database.types import UtcDateTime
@@ -34,8 +34,7 @@ class TestTypeAnnotationMap:
         assert isinstance(SampleAnnotationEntity.__table__.c.occurred_at.type, UtcDateTime)
 
     async def test_datetime_round_trip_preserves_utc(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
-        try:
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
             shifted = datetime(2024, 5, 6, 7, 8, 9, tzinfo=timezone(timedelta(hours=8)))
@@ -46,8 +45,6 @@ class TestTypeAnnotationMap:
                 assert row is not None
                 assert row.occurred_at == datetime(2024, 5, 5, 23, 8, 9, tzinfo=UTC)
                 assert row.occurred_at.tzinfo is UTC
-        finally:
-            await manager.dispose()
 
 
 class TestAudited:
@@ -59,14 +56,19 @@ class TestAudited:
         assert next(iter(SampleAuditEntity.__table__.columns.keys())) == "id"
         assert [column.name for column in SampleAuditEntity.__mapper__.primary_key] == ["id"]
 
+    def test_eager_defaults_is_scoped_to_audited_entities(self) -> None:
+        assert SampleAuditEntity.__mapper__.eager_defaults is True
+        assert SampleAnnotationEntity.__mapper__.eager_defaults == "auto"
+
     async def test_insert_populates_id_and_timestamps(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
-        try:
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
             created = SampleAuditEntity(name="sample")
             async with manager.session_factory.begin() as session:
                 session.add(created)
+            assert created.created_at.tzinfo is UTC
+            assert created.updated_at.tzinfo is UTC
             async with manager.session_factory() as session:
                 row = await session.get(SampleAuditEntity, created.id)
                 assert row is not None
@@ -74,12 +76,9 @@ class TestAudited:
                 assert row.id.version == 7
                 assert row.created_at.tzinfo is UTC
                 assert row.updated_at.tzinfo is UTC
-        finally:
-            await manager.dispose()
 
     async def test_orm_update_refreshes_updated_at(self) -> None:
-        manager = DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths())
-        try:
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
             created = SampleAuditEntity(name="before")
@@ -96,11 +95,11 @@ class TestAudited:
                 assert loaded is not None
                 original_created_at = loaded.created_at
                 loaded.name = "after"
+            assert loaded.updated_at.tzinfo is UTC
+            assert loaded.updated_at > datetime(2020, 1, 1, tzinfo=UTC)
             async with manager.session_factory() as session:
                 updated = await session.get(SampleAuditEntity, entity_id)
                 assert updated is not None
                 assert updated.name == "after"
                 assert updated.created_at == original_created_at
                 assert updated.updated_at > datetime(2020, 1, 1, tzinfo=UTC)
-        finally:
-            await manager.dispose()

@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import logging
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from loguru import logger
+from sqlalchemy.log import InstanceLogger
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
 from tokenplatform.core.log.context import TraceContext
-from tokenplatform.core.paths import AppPaths
+from tokenplatform.core.log.manager import InterceptHandler
 
 if TYPE_CHECKING:
     from loguru import Message
@@ -261,3 +264,109 @@ class TestLogManagerLifecycle:
         active_content = manager.log_path.read_text(encoding="utf-8")
         assert "rotation message number 059" in active_content
         assert rotation_trace_id in active_content
+
+
+class TestStdlibLoggingInterception:
+    def test_stdlib_records_are_intercepted_with_levels_braces_exceptions_and_trace(
+        self,
+        tmp_path: Path,
+    ) -> None:
+        stdlib_logger = logging.getLogger("tokenplatform.tests.stdlib.probe")
+        failing = FailingRequest("local-only-value-321")
+        with (
+            LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager,
+            TraceContext.scope() as trace_id,
+        ):
+            stdlib_logger.info("stdlib info message")
+            stdlib_logger.warning("stdlib warning with {braces} and %s", "formatted")
+            try:
+                failing()
+            except RuntimeError:
+                stdlib_logger.exception("stdlib error message")
+        content = manager.log_path.read_text(encoding="utf-8")
+        lines = content.splitlines()
+        info_line = next(line for line in lines if "stdlib info message" in line)
+        warning_line = next(line for line in lines if "stdlib warning with {braces} and formatted" in line)
+        error_line = next(line for line in lines if "stdlib error message" in line)
+        assert "| INFO" in info_line
+        assert "| WARNING" in warning_line
+        assert "| ERROR" in error_line
+        assert trace_id in info_line
+        assert trace_id in warning_line
+        assert trace_id in error_line
+        assert "RuntimeError" in content
+        assert "upstream request failed" in content
+
+    def test_stdlib_records_are_not_intercepted_after_close(self, tmp_path: Path) -> None:
+        stdlib_logger = logging.getLogger("tokenplatform.tests.stdlib.after_close")
+        collector = MessageCollector()
+        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
+            stdlib_logger.info("captured stdlib message")
+        logger.add(collector, level="DEBUG", format="{message}")
+        try:
+            stdlib_logger.warning("after close stdlib message")
+        finally:
+            logger.remove()
+        content = manager.log_path.read_text(encoding="utf-8")
+        assert "captured stdlib message" in content
+        assert "after close stdlib message" not in content
+        assert collector.messages == []
+
+    def test_root_logger_and_sqlalchemy_handlers_are_cleared_after_close(self, tmp_path: Path) -> None:
+        root_logger = logging.getLogger()
+        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)):
+            assert root_logger.level == logging.NOTSET
+            assert len(root_logger.handlers) == 1
+            assert isinstance(root_logger.handlers[0], InterceptHandler)
+        assert root_logger.handlers == []
+        assert root_logger.level == logging.WARNING
+        assert engine_logger.handlers == []
+
+    def test_sqlalchemy_echo_logger_flows_to_loguru_without_stdout_handler(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
+            instance_logger = InstanceLogger(True, "sqlalchemy.engine.Engine")
+            instance_logger.info("echo probe message")
+            handlers_during_setup = list(engine_logger.handlers)
+        content = manager.log_path.read_text(encoding="utf-8")
+        captured = capsys.readouterr()
+        echo_line = next(line for line in content.splitlines() if "echo probe message" in line)
+        assert "| INFO" in echo_line
+        assert len(handlers_during_setup) == 1
+        assert isinstance(handlers_during_setup[0], logging.NullHandler)
+        assert not any(isinstance(handler, logging.StreamHandler) for handler in handlers_during_setup)
+        assert "echo probe message" not in captured.out
+        assert "echo probe message" not in captured.err
+        assert engine_logger.handlers == []
+
+    def test_preexisting_sqlalchemy_stream_handler_is_replaced_and_cleared_on_close(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        engine_logger = logging.getLogger("sqlalchemy.engine.Engine")
+        original_handlers = list(engine_logger.handlers)
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        engine_logger.addHandler(stdout_handler)
+        try:
+            with LogManager(LogConfig(console=False), paths=AppPaths(project_root=tmp_path)) as manager:
+                handlers_during_setup = list(engine_logger.handlers)
+                instance_logger = InstanceLogger(True, "sqlalchemy.engine.Engine")
+                instance_logger.info("preexisting stream handler probe")
+            content = manager.log_path.read_text(encoding="utf-8")
+            captured = capsys.readouterr()
+            probe_line = next(line for line in content.splitlines() if "preexisting stream handler probe" in line)
+            assert "| INFO" in probe_line
+            assert len(handlers_during_setup) == 1
+            assert isinstance(handlers_during_setup[0], logging.NullHandler)
+            assert not any(isinstance(handler, logging.StreamHandler) for handler in handlers_during_setup)
+            assert "preexisting stream handler probe" not in captured.out
+            assert "preexisting stream handler probe" not in captured.err
+            assert engine_logger.handlers == []
+        finally:
+            engine_logger.handlers = original_handlers

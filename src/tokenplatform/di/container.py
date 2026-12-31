@@ -7,8 +7,8 @@ from dishka import AsyncContainer, Provider, make_async_container
 from dishka.integrations.fastapi import FastapiProvider, setup_dishka
 from fastapi import FastAPI
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig
-from tokenplatform.core.paths import AppPaths
 from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
 from tokenplatform.storage.database import DatabaseConfig

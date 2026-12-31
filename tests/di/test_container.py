@@ -13,8 +13,8 @@ from loguru import logger
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
-from tokenplatform.core.paths import AppPaths
 from tokenplatform.di import ContainerConfig, ContainerFactory
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
 
@@ -128,6 +128,7 @@ class TestContainerFactory:
             assert await database_manager.check_connection() is True
             assert expected_database_path.exists()
             logger.info("container-log-line")
+            await logger.complete()
             assert log_manager.log_path.exists()
             assert "container-log-line" in log_manager.log_path.read_text(encoding="utf-8")
             assert greeting == Greeting("hello")
@@ -154,6 +155,7 @@ class TestContainerFactory:
             assert log_manager is await container.get(LogManager)
             assert log_manager.log_path == override_paths.log_dir / override_config.filename
             logger.info("override-log-line")
+            await logger.complete()
             assert "override-log-line" in log_manager.log_path.read_text(encoding="utf-8")
             assert not (container_paths.log_dir / config.log.filename).exists()
             expected_database_path = container_paths.data_dir / config.database.filename
@@ -194,6 +196,7 @@ class TestContainerFactory:
             assert endpoints.log_managers[0] is endpoints.log_managers[1]
             assert endpoints.database_managers[0] is endpoints.database_managers[1]
             logger.info("fastapi-log-line")
+            await logger.complete()
             assert expected_path.exists()
             content = expected_path.read_text(encoding="utf-8")
             assert content.count("fastapi-probe-line") == 2

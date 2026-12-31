@@ -10,7 +10,7 @@ from alembic.config import Config
 from sqlalchemy import engine_from_config, event, pool
 from sqlalchemy.engine import Connection, Engine, make_url
 
-from tokenplatform.core.paths import AppPaths
+from tokenplatform.core import AppPaths
 from tokenplatform.storage.database.base import Base
 from tokenplatform.storage.database.engine import DatabaseConfig, SqliteEngineConfigurator
 
@@ -18,15 +18,15 @@ from tokenplatform.storage.database.engine import DatabaseConfig, SqliteEngineCo
 class DatabaseMigrator:
     @staticmethod
     def script_location() -> str:
-        project_root = AppPaths().project_root
-        if project_root is not None:
-            location = project_root / "migrations"
+        source_root = AppPaths.source_root()
+        if source_root is not None:
+            migration_directory = source_root / "migrations"
         else:
             bundle_root = getattr(sys, "_MEIPASS", None)
             if not isinstance(bundle_root, str):
                 raise RuntimeError("Migration scripts require a source checkout or a frozen application bundle")
-            location = Path(bundle_root) / "migrations"
-        resolved = location.resolve()
+            migration_directory = Path(bundle_root) / "migrations"
+        resolved = migration_directory.resolve()
         versions = resolved / "versions"
         if not (resolved / "env.py").is_file() or not (versions.is_dir() and any(versions.glob("*.py"))):
             raise FileNotFoundError(f"Migration scripts are missing at {resolved.as_posix()}")
@@ -55,7 +55,7 @@ class MigrationEnvironment:
 
     def run(self) -> None:
         if self._config.config_file_name is not None and self.provided_connection() is None:
-            fileConfig(self._config.config_file_name)
+            fileConfig(self._config.config_file_name, disable_existing_loggers=False)
         if context.is_offline_mode():
             self.run_migrations_offline()
         else:

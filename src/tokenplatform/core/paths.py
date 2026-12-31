@@ -15,9 +15,10 @@ class AppPaths:
     app_name: str = "TokenPlatform"
 
     def __post_init__(self) -> None:
-        if self.project_root is not None or self.is_packaged:
+        if self.project_root is not None:
+            object.__setattr__(self, "project_root", self.project_root.resolve())
             return
-        detected = self._locate_source_root()
+        detected = self.source_root()
         if detected is not None:
             object.__setattr__(self, "project_root", detected)
 
@@ -38,7 +39,9 @@ class AppPaths:
         return self.project_root / "logs"
 
     @staticmethod
-    def _locate_source_root() -> Path | None:
+    def source_root() -> Path | None:
+        if bool(getattr(sys, "frozen", False)):
+            return None
         package_file = getattr(tokenplatform, "__file__", None)
         if not isinstance(package_file, str):
             return None

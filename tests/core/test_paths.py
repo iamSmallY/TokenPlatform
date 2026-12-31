@@ -7,7 +7,7 @@ import pytest
 from platformdirs import user_data_dir, user_log_dir
 
 import tokenplatform
-from tokenplatform.core.paths import AppPaths
+from tokenplatform.core import AppPaths
 
 
 class TestAppPaths:
@@ -18,6 +18,20 @@ class TestAppPaths:
         assert paths.log_dir == tmp_path / "logs"
         assert not paths.data_dir.exists()
         assert not paths.log_dir.exists()
+
+    def test_relative_project_root_resolves_to_absolute_path_stable_across_chdir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        paths = AppPaths(project_root=Path("relative-root"))
+        other = tmp_path / "other"
+        other.mkdir()
+        monkeypatch.chdir(other)
+        resolved_root = (tmp_path / "relative-root").resolve()
+        assert paths.project_root == resolved_root
+        assert resolved_root.is_absolute()
+        assert paths.data_dir == resolved_root / "data"
+        assert paths.log_dir == resolved_root / "logs"
 
     def test_explicit_project_root_wins_over_frozen_mode(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sys, "frozen", True, raising=False)

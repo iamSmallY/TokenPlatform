@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from pathlib import Path
+from types import TracebackType
+from typing import override
 
 from sqlalchemy import event, text
 from sqlalchemy.engine import URL, make_url
@@ -10,7 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import ConnectionPoolEntry
 
-from tokenplatform.core.paths import AppPaths
+from tokenplatform.core import AppPaths
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,15 +41,15 @@ class SqliteEngineConfigurator:
     def __call__(self, dbapi_connection: DBAPIConnection, connection_record: ConnectionPoolEntry) -> None:
         cursor = dbapi_connection.cursor()
         try:
+            cursor.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms}")
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.execute("PRAGMA synchronous=NORMAL")
-            cursor.execute(f"PRAGMA busy_timeout={self._busy_timeout_ms}")
         finally:
             cursor.close()
 
 
-class DatabaseManager:
+class DatabaseManager(AbstractAsyncContextManager["DatabaseManager"]):
     def __init__(self, config: DatabaseConfig, paths: AppPaths) -> None:
         self._config = config
         if config.url is not None:
@@ -95,6 +98,19 @@ class DatabaseManager:
         except SQLAlchemyError:
             return False
         return True
+
+    @override
+    async def __aenter__(self) -> DatabaseManager:
+        return self
+
+    @override
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.dispose()
 
     async def dispose(self) -> None:
         await self._engine.dispose()

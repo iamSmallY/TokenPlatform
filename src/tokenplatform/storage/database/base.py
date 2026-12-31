@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, ClassVar
 from uuid import UUID, uuid7
 
@@ -26,6 +27,7 @@ class Base(DeclarativeBase):
 
 class Audited(Base):
     __abstract__ = True
+    __mapper_args__ = MappingProxyType({"eager_defaults": True})
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7, sort_order=-1)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

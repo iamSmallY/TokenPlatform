@@ -8,11 +8,11 @@ from loguru import logger
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from tokenplatform.core import AppPaths
 from tokenplatform.core.log import LogConfig, LogManager
-from tokenplatform.core.paths import AppPaths
 from tokenplatform.di.providers.core import CoreProvider
 from tokenplatform.di.providers.storage import StorageProvider
-from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
+from tokenplatform.storage.database import DatabaseConfig, DatabaseManager, DatabaseMigrator
 
 
 class ConnectionCloseRecorder:
@@ -47,6 +47,7 @@ class TestCoreProvider:
             assert manager.log_path == expected_path
             assert expected_path.parent.is_dir()
             logger.debug("provider-debug-line")
+            await logger.complete()
             assert expected_path.exists()
             assert "provider-debug-line" in expected_path.read_text(encoding="utf-8")
         finally:
@@ -69,8 +70,10 @@ class TestStorageProvider:
             manager = await container.get(DatabaseManager)
             engine = await container.get(AsyncEngine)
             session_factory = await container.get(async_sessionmaker[AsyncSession])
+            migrator = await container.get(DatabaseMigrator)
             expected_path = paths.data_dir / config.filename
             assert manager is await container.get(DatabaseManager)
+            assert migrator is await container.get(DatabaseMigrator)
             assert manager.url == f"sqlite+aiosqlite:///{expected_path.as_posix()}"
             assert engine is manager.engine
             assert session_factory is manager.session_factory
