@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from datetime import datetime
-from types import MappingProxyType
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 from uuid import UUID, uuid7
 
-from sqlalchemy import MetaData, Uuid, func
+from sqlalchemy import MetaData, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeEngine
 
@@ -20,6 +19,11 @@ NAMING_CONVENTION: dict[str, str] = {
 }
 
 
+class UtcNow:
+    def __call__(self) -> datetime:
+        return datetime.now(UTC)
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
     type_annotation_map: ClassVar[dict[type[Any], TypeEngine[Any] | type[TypeEngine[Any]]]] = {datetime: UtcDateTime}
@@ -27,7 +31,6 @@ class Base(DeclarativeBase):
 
 class Audited(Base):
     __abstract__ = True
-    __mapper_args__ = MappingProxyType({"eager_defaults": True})
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7, sort_order=-1)
-    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+    created_at: Mapped[datetime] = mapped_column(default=UtcNow())
+    updated_at: Mapped[datetime] = mapped_column(default=UtcNow(), onupdate=UtcNow())
