@@ -6,8 +6,9 @@ from enum import StrEnum
 from typing import Any, ClassVar
 from uuid import UUID, uuid7
 
-from sqlalchemy import Enum, MetaData, Uuid
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import Enum, MetaData, Uuid, event, inspect
+from sqlalchemy.engine import Connection
+from sqlalchemy.orm import DeclarativeBase, Mapped, Mapper, mapped_column, object_session
 from sqlalchemy.types import TypeEngine
 
 from tokenplatform.storage.database.types import EnumValues, ExactDecimal, UtcDateTime
@@ -44,3 +45,18 @@ class Timestamped(Base):
     __abstract__ = True
     created_at: Mapped[datetime] = mapped_column(default=UtcNow())
     updated_at: Mapped[datetime] = mapped_column(default=UtcNow(), onupdate=UtcNow())
+
+
+class InheritedTimestampRefresher:
+    def __call__(self, mapper: Mapper[Any], _connection: Connection, target: Timestamped) -> None:
+        if mapper.inherits is None:
+            return
+        session = object_session(target)
+        if session is None or not session.is_modified(target, include_collections=False):
+            return
+        if inspect(target).attrs.updated_at.history.has_changes():
+            return
+        target.updated_at = datetime.now(UTC)
+
+
+event.listen(Timestamped, "before_update", InheritedTimestampRefresher(), propagate=True)

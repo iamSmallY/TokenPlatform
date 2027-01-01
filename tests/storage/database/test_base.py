@@ -7,7 +7,7 @@ from uuid import UUID, uuid7
 
 import pytest
 import time_machine
-from sqlalchemy import Enum, text
+from sqlalchemy import Enum, ForeignKey, text
 from sqlalchemy.dialects import sqlite
 from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.orm import Mapped, mapped_column
@@ -36,6 +36,20 @@ class SampleIdentifiedEntity(Identified):
 class SampleTimestampedEntity(Timestamped):
     __tablename__ = "sample_timestamped_entities"
     code: Mapped[str] = mapped_column(primary_key=True)
+
+
+class SampleJoinedParentEntity(Identified, Timestamped):
+    __tablename__ = "sample_joined_parent_entities"
+    name: Mapped[str] = mapped_column()
+
+
+class SampleJoinedChildEntity(SampleJoinedParentEntity):
+    __tablename__ = "sample_joined_child_entities"
+    id: Mapped[UUID] = mapped_column(
+        ForeignKey("sample_joined_parent_entities.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    detail: Mapped[str] = mapped_column()
 
 
 class SampleAnnotationEntity(Base):
@@ -292,3 +306,56 @@ class TestIdentifiedTimestamped:
                 assert updated.name == "after"
                 assert updated.created_at == created_instant
                 assert updated.updated_at == updated_instant
+
+    async def test_joined_child_update_refreshes_updated_at(self) -> None:
+        created_instant = datetime(2025, 4, 5, 6, 7, 8, 123456, tzinfo=UTC)
+        updated_instant = datetime(2025, 4, 5, 6, 7, 9, 654321, tzinfo=UTC)
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            with time_machine.travel(created_instant, tick=False):
+                created = SampleJoinedChildEntity(name="parent", detail="before")
+                async with manager.session_factory.begin() as session:
+                    session.add(created)
+            entity_id = created.id
+            with time_machine.travel(updated_instant, tick=False):
+                async with manager.session_factory.begin() as session:
+                    loaded = await session.get(SampleJoinedChildEntity, entity_id)
+                    assert loaded is not None
+                    loaded.detail = "after"
+            assert loaded.created_at == created_instant
+            assert loaded.updated_at == updated_instant
+            assert loaded.updated_at.tzinfo is UTC
+            async with manager.session_factory() as session:
+                updated = await session.get(SampleJoinedChildEntity, entity_id)
+                assert updated is not None
+                assert updated.name == "parent"
+                assert updated.detail == "after"
+                assert updated.created_at == created_instant
+                assert updated.updated_at == updated_instant
+
+    async def test_joined_child_update_preserves_explicit_updated_at(self) -> None:
+        created_instant = datetime(2025, 4, 5, 6, 7, 8, 123456, tzinfo=UTC)
+        explicit_instant = datetime(2025, 4, 5, 6, 7, 7, 654321, tzinfo=UTC)
+        async with DatabaseManager(DatabaseConfig(url="sqlite+aiosqlite:///:memory:"), AppPaths()) as manager:
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            with time_machine.travel(created_instant, tick=False):
+                created = SampleJoinedChildEntity(name="parent", detail="before")
+                async with manager.session_factory.begin() as session:
+                    session.add(created)
+            entity_id = created.id
+            with time_machine.travel(created_instant, tick=False):
+                async with manager.session_factory.begin() as session:
+                    loaded = await session.get(SampleJoinedChildEntity, entity_id)
+                    assert loaded is not None
+                    loaded.detail = "after"
+                    loaded.updated_at = explicit_instant
+            assert loaded.created_at == created_instant
+            assert loaded.updated_at == explicit_instant
+            async with manager.session_factory() as session:
+                updated = await session.get(SampleJoinedChildEntity, entity_id)
+                assert updated is not None
+                assert updated.detail == "after"
+                assert updated.created_at == created_instant
+                assert updated.updated_at == explicit_instant
