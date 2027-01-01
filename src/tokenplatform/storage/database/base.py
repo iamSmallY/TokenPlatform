@@ -29,8 +29,12 @@ class Base(DeclarativeBase):
     type_annotation_map: ClassVar[dict[type[Any], TypeEngine[Any] | type[TypeEngine[Any]]]] = {datetime: UtcDateTime}
 
 
-class Audited(Base):
+class Identified(Base):
     __abstract__ = True
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid7, sort_order=-1)
+
+
+class Timestamped(Base):
+    __abstract__ = True
     created_at: Mapped[datetime] = mapped_column(default=UtcNow())
     updated_at: Mapped[datetime] = mapped_column(default=UtcNow(), onupdate=UtcNow())

@@ -11,13 +11,23 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from tokenplatform.core import AppPaths
 from tokenplatform.storage.database import DatabaseConfig, DatabaseManager
-from tokenplatform.storage.database.base import NAMING_CONVENTION, Audited, Base
+from tokenplatform.storage.database.base import NAMING_CONVENTION, Base, Identified, Timestamped
 from tokenplatform.storage.database.types import UtcDateTime
 
 
-class SampleAuditEntity(Audited):
-    __tablename__ = "sample_audit_entities"
+class SampleCombinedEntity(Identified, Timestamped):
+    __tablename__ = "sample_combined_entities"
     name: Mapped[str] = mapped_column()
+
+
+class SampleIdentifiedEntity(Identified):
+    __tablename__ = "sample_identified_entities"
+    name: Mapped[str] = mapped_column()
+
+
+class SampleTimestampedEntity(Timestamped):
+    __tablename__ = "sample_timestamped_entities"
+    code: Mapped[str] = mapped_column(primary_key=True)
 
 
 class SampleAnnotationEntity(Base):
@@ -50,18 +60,33 @@ class TestTypeAnnotationMap:
                 assert row.occurred_at.tzinfo is UTC
 
 
-class TestAudited:
+class TestIdentified:
     def test_abstract_and_not_registered_as_table(self) -> None:
-        assert Audited.__abstract__ is True
-        assert "audited" not in Base.metadata.tables
+        assert Identified.__abstract__ is True
+        assert "identified" not in Base.metadata.tables
 
+    def test_identified_only_entity_has_no_timestamps(self) -> None:
+        assert set(SampleIdentifiedEntity.__table__.columns.keys()) == {"id", "name"}
+
+
+class TestTimestamped:
+    def test_abstract_and_not_registered_as_table(self) -> None:
+        assert Timestamped.__abstract__ is True
+        assert "timestamped" not in Base.metadata.tables
+
+    def test_timestamped_only_entity_keeps_custom_primary_key_without_extra_id(self) -> None:
+        assert set(SampleTimestampedEntity.__table__.columns.keys()) == {"code", "created_at", "updated_at"}
+        assert [column.name for column in SampleTimestampedEntity.__mapper__.primary_key] == ["code"]
+
+
+class TestIdentifiedTimestamped:
     def test_id_column_is_first(self) -> None:
-        assert next(iter(SampleAuditEntity.__table__.columns.keys())) == "id"
-        assert [column.name for column in SampleAuditEntity.__mapper__.primary_key] == ["id"]
+        assert next(iter(SampleCombinedEntity.__table__.columns.keys())) == "id"
+        assert [column.name for column in SampleCombinedEntity.__mapper__.primary_key] == ["id"]
 
     def test_timestamps_are_required_client_defaults(self) -> None:
         for column_name in ("created_at", "updated_at"):
-            column = SampleAuditEntity.__table__.c[column_name]
+            column = SampleCombinedEntity.__table__.c[column_name]
             assert column.server_default is None
             assert column.nullable is False
 
@@ -72,7 +97,7 @@ class TestAudited:
             with pytest.raises(IntegrityError):
                 async with manager.engine.begin() as connection:
                     await connection.execute(
-                        text("INSERT INTO sample_audit_entities (id, name) VALUES (:id, :name)"),
+                        text("INSERT INTO sample_combined_entities (id, name) VALUES (:id, :name)"),
                         {"id": uuid7().hex, "name": "raw"},
                     )
 
@@ -82,7 +107,7 @@ class TestAudited:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
             with time_machine.travel(instant, tick=False):
-                created = SampleAuditEntity(name="sample")
+                created = SampleCombinedEntity(name="sample")
                 async with manager.session_factory.begin() as session:
                     session.add(created)
             assert created.created_at == instant
@@ -90,7 +115,7 @@ class TestAudited:
             assert created.created_at.tzinfo is UTC
             assert created.updated_at.tzinfo is UTC
             async with manager.session_factory() as session:
-                row = await session.get(SampleAuditEntity, created.id)
+                row = await session.get(SampleCombinedEntity, created.id)
                 assert row is not None
                 assert isinstance(row.id, UUID)
                 assert row.id.version == 7
@@ -106,20 +131,20 @@ class TestAudited:
             async with manager.engine.begin() as connection:
                 await connection.run_sync(Base.metadata.create_all)
             with time_machine.travel(created_instant, tick=False):
-                created = SampleAuditEntity(name="before")
+                created = SampleCombinedEntity(name="before")
                 async with manager.session_factory.begin() as session:
                     session.add(created)
             entity_id = created.id
             with time_machine.travel(updated_instant, tick=False):
                 async with manager.session_factory.begin() as session:
-                    loaded = await session.get(SampleAuditEntity, entity_id)
+                    loaded = await session.get(SampleCombinedEntity, entity_id)
                     assert loaded is not None
                     loaded.name = "after"
             assert loaded.created_at == created_instant
             assert loaded.updated_at == updated_instant
             assert loaded.updated_at.tzinfo is UTC
             async with manager.session_factory() as session:
-                updated = await session.get(SampleAuditEntity, entity_id)
+                updated = await session.get(SampleCombinedEntity, entity_id)
                 assert updated is not None
                 assert updated.name == "after"
                 assert updated.created_at == created_instant
